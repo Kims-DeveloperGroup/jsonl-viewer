@@ -204,6 +204,15 @@ class ViewState:
     continuous_detail: bool = False
 
 
+    @property
+    def focused_record(self) -> int:
+        if self.continuous_detail:
+            focus = self.cursor or self.focus_container
+            if focus is not None:
+                return focus.record_index
+        return self.selected_index
+
+
 @dataclass(frozen=True, slots=True)
 class RenderResult:
     text: str

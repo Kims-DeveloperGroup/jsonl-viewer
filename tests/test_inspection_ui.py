@@ -154,6 +154,27 @@ class InspectionUiTests(unittest.TestCase):
         self.assertIn("Item 2/2", host.checkpoints["middle"])
         self.assertIn("Item 1/2 · Record 2/2", host.checkpoints["last"])
 
+    def test_interleaved_section_keeps_previous_record_when_activating_continuous_view(self):
+        source = jsonl("first", list(range(36)), "third", "fourth")
+        group = Group("outer", "Outer", (1, 3))
+        spec = ViewerSpec(inspection=Inspection(groups=(group,)), input_protocol="keys")
+        host = self._view((PaintedClick('"third"', "third"), _text("j"), Checkpoint("crossed")),
+                          source=source, spec=spec, size=(100, 18))
+        frame = host.checkpoints["crossed"]
+        self.assertIn("record:4", frame)
+        self.assertIn('"third"', frame)
+        self.assertIn('"fourth"', frame)
+
+    def test_horizontal_pan_updates_the_metadata_of_the_visible_cursor(self):
+        source = jsonl("a" * 240, 1, 2)
+        spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
+        host = self._view((_text("j"), Checkpoint("short"), _key("right"), Checkpoint("panned"),
+                           _text("a"), Checkpoint("annotations")),
+                          source=source, spec=spec, size=(100, 18))
+        self.assertIn("record:2", host.checkpoints["short"])
+        self.assertIn("record:1", host.checkpoints["panned"])
+        self.assertIn("Identity: record:1", host.checkpoints["annotations"])
+
     def test_batch_retains_the_cursor_when_omitted_records_enter_the_view(self):
         source = jsonl("first", list(range(36)), "third", {"fourth": 4})
         group = Group("outer", "Outer", (1, 3))

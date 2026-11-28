@@ -378,9 +378,7 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
                                        min(text_cells(text), right_width - x)))
             tab_text += text
         item_position = result.items.index(state.selected) + 1
-        focus_record = state.detail.selected_index
-        if state.detail.continuous_detail and state.detail.cursor is not None:
-            focus_record = state.detail.cursor.record_index
+        focus_record = state.detail.focused_record
         record_position = item.records.index(focus_record) + 1 if focus_record in item.records else 1
         detail_rows = [_fit(tab_text, right_width),
                        _fit(f"Item {item_position}/{len(result.items)} · Record {record_position}/{len(item.records)} · " + item.label + " · " + (item.display_id or item.id) + " · a Full annotations", right_width)]

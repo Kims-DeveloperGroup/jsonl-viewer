@@ -50,7 +50,7 @@ def _select(state: BrowserState, catalog: Catalog, index: int, *, section: int |
     cached = next((entry for entry in reversed(saved) if entry[0] == index), None)
     if cached and section is None and not first_hit:
         _, section_index, detail = cached
-        focus_record = detail.cursor.record_index if detail.continuous_detail and detail.cursor else detail.selected_index
+        focus_record = detail.focused_record
         if (0 <= section_index < len(item.sections)
                 and (focus_record in item.sections[section_index].records
                      or not item.sections[section_index].records and detail.selected_index in item.records)):
@@ -325,11 +325,7 @@ def _detail_event(state: BrowserState, event: str, snapshot: Snapshot, catalog: 
 
 def _follow_detail(state: BrowserState, detail: ViewState, catalog: Catalog) -> BrowserState:
     """Keep item and section metadata aligned with the resulting detail focus."""
-    focus_record = detail.selected_index
-    if detail.continuous_detail:
-        focus = detail.cursor or detail.focus_container
-        if focus is not None:
-            focus_record = focus.record_index
+    focus_record = detail.focused_record
     item_index = catalog.record_items[focus_record]
     item = catalog.items[item_index]
     section = state.section if item_index == state.selected and focus_record in item.sections[state.section].records else next(
@@ -609,7 +605,14 @@ def _prepare_detail_frame(spec: ViewerSpec, state: BrowserState, snapshot: Snaps
         state = retained
         frame = render_browser(spec, state, snapshot, catalog, columns=columns,
                                rows=rows, color=color, session=session)
-    return _accept_detail_frame(state, frame), frame
+    accepted = _accept_detail_frame(state, frame)
+    if (accepted.detail.continuous_detail
+            and accepted.detail.focused_record != state.detail.focused_record):
+        accepted = _follow_detail(state, accepted.detail, catalog)
+        frame = render_browser(spec, accepted, snapshot, catalog, columns=columns,
+                               rows=rows, color=color, session=session)
+        accepted = _accept_detail_frame(accepted, frame)
+    return accepted, frame
 
 
 def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,

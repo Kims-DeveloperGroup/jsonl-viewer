@@ -457,7 +457,8 @@ def _navigation_probe(state: ViewState, rendered: RenderResult,
 
 def _scroll_anchor(state: ViewState, rendered: RenderResult, index: int,
                    target: int, backward: bool, *, previous_record: int,
-                   previous_lines: int = 0) -> tuple[int, int]:
+                   previous_lines: int = 0,
+                   cursor_records: tuple[int, ...] | None = None) -> tuple[int, int]:
     offset = rendered.record_line_offset
     if backward:
         return index, min(offset, target) if index == state.selected_index else target
@@ -472,7 +473,14 @@ def _scroll_anchor(state: ViewState, rendered: RenderResult, index: int,
     previous = state.selected_index
     target_row = None
     for line in rendered.body_lines:
-        row += int(previous != line.record_index)
+        if previous_lines and line.record_index > index:
+            break
+        if previous != line.record_index:
+            row += 1
+            if (previous_lines and cursor_records is not None and not state.continuous_detail
+                    and bisect_left(cursor_records, line.record_index)
+                    - bisect_left(cursor_records, previous) > 1):
+                positions.clear()
         positions.append((row, line))
         previous = line.record_index
         if line.record_index == index:
@@ -526,7 +534,8 @@ def _cursor_page(state: ViewState, event: str, current: VisibleCharacter,
         selected, offset = index, max(0, target - rendered.body_rows + 1) if backward else target
     else:
         selected, offset = _scroll_anchor(state, rendered, index, target, backward,
-                                          previous_record=previous, previous_lines=previous_lines)
+                                          previous_record=previous, previous_lines=previous_lines,
+                                          cursor_records=cursor_records)
     gutter = rendered.gutter_columns
     column = session.navigation_column(spec, snapshot, state, index, target, preferred - gutter,
                                        event, rendered.columns, projection=projection)
@@ -538,6 +547,7 @@ def _cursor_page(state: ViewState, event: str, current: VisibleCharacter,
     return replace(state, selected_index=selected, record_line_offset=offset,
                    cursor=position, preferred_column=preferred, gutter_columns=gutter,
                    horizontal_offset=state.horizontal_offset if selected == state.selected_index else 0,
+                   continuous_detail=state.continuous_detail or crossing,
                    focus_container=None, reveal_match=False, reveal_cursor=True,
                    message=_record_notice(index, len(snapshot.records)) if crossing else None,
                    message_is_error=False)
@@ -740,6 +750,18 @@ def _semantic_transition(
 
     if event in {"cursor_left", "cursor_right", "cursor_up", "cursor_down", "toggle_fold"}:
         return _cursor_transition(state, event, rendered, snapshot, spec, session, cursor_records), False
+    if (state.continuous_detail and not spec.inspection_enabled
+            and event in {"page_up", "page_down", "toggle_mode"}):
+        focused = state.focused_record
+        if focused != state.selected_index and state.cursor is not None:
+            offset = max(0, state.cursor.line_index - page_size + 1)
+            if rendered is not None and event != "toggle_mode":
+                state, rendered = _navigation_probe(state, rendered, snapshot, spec,
+                                                    focused, offset, session)
+            else:
+                state = replace(state, selected_index=focused, record_line_offset=offset)
+        state = replace(state, continuous_detail=False)
+
     if event in {"page_up", "page_down"}:
         if rendered is not None:
             return _page_transition(state, event, rendered, snapshot, spec, session), False
@@ -762,7 +784,7 @@ def _semantic_transition(
         state = replace(state, reveal_match=False)
         direction = -1 if event == "up" else 1
         count = len(snapshot.records)
-        selected = (state.selected_index + direction) % count
+        selected = (state.focused_record + direction) % count
         message = (
             "Only record." if count == 1 else
             "First record." if selected == 0 else
@@ -771,7 +793,7 @@ def _semantic_transition(
         return replace(
             state,
             selected_index=selected,
-            record_line_offset=0,
+            record_line_offset=0, continuous_detail=False,
             horizontal_offset=0, reveal_cursor=False,
             cursor=None, preferred_column=None, focus_container=None, focus_property=None,
             message=message, message_is_error=False,

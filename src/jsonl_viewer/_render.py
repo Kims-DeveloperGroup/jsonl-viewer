@@ -797,7 +797,7 @@ def _record_marker(index: int, state: ViewState, *, matched: bool) -> tuple[str,
         return "@", "current"
     if matched:
         return "*", "gutter"
-    if index == state.selected_index:
+    if index == state.focused_record:
         return ">", "current"
     return " ", "gutter"
 
@@ -1173,14 +1173,14 @@ def _footer_lines(
             status = f"{status} • {' • '.join(projection_status)}"
         role = "error" if state.message_is_error else "warning"
     elif snapshot is not None and snapshot.records:
-        selected = snapshot.records[state.selected_index]
+        selected = snapshot.records[state.focused_record]
         hidden = 0
         if state.mode is ViewMode.SIMPLE and isinstance(selected.value, dict):
             hidden = sum(
                 1 for field in selected.value if field not in spec.primary_fields
             )
         pieces = [
-            f"Record {state.selected_index + 1}/{len(snapshot.records)}",
+            f"Record {state.focused_record + 1}/{len(snapshot.records)}",
             f"source line {selected.source_line}",
         ]
         if hidden:
@@ -1326,9 +1326,10 @@ def render_frame(
                 navigable_rows.append((index, projection.navigable_rows))
                 properties.extend(PropertyMetadata(FoldIdentity(index, path), parent) for path, parent in facts.properties)
                 start = 0
+                if index == state.focused_record:
+                    selected_projection_facts = facts
                 if index == state.selected_index:
                     selected_line_count = logical_count
-                    selected_projection_facts = facts
                     effective_offset = min(state.record_line_offset, max(0, logical_count - 1))
                     focus_row = projection.match_row
                     if (state.focus_property is not None and state.cursor is None
