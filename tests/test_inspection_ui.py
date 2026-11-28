@@ -55,6 +55,23 @@ class InspectionUiTests(unittest.TestCase):
         for name, frame in host.checkpoints.items():
             self.assertTrue(any(line.strip() == "^" for line in frame.splitlines()), name)
 
+    def test_hidden_detail_does_not_rebase_the_cursor_when_resized(self):
+        source = jsonl({
+            "session_id": "s", "scope_kind": "conversation", "scope_id": "c",
+            "agent_id": "lead_orchestrator", "request_type": "response",
+            "exchange_id": "e", "provider": "codex",
+            "content": '{"response_text":"A sample."}',
+        })
+        spec = ViewerSpec(context=(Context("Session", "s"),),
+                          inspection=Inspection(), input_protocol="keys")
+        host = self._view((_key("page_down"), _key("page_down"), _text("l"),
+                           Checkpoint("before"), (80, 9), Checkpoint("hidden"),
+                           (80, 14), Checkpoint("restored")),
+                          source=source, spec=spec, size=(80, 14), color=True)
+        self.assertIn('"content"', strip_ansi(host.checkpoints["before"]))
+        self.assertNotIn('"content"', strip_ansi(host.checkpoints["hidden"]))
+        self.assertEqual(host.checkpoints["before"], host.checkpoints["restored"])
+
     def test_compact_detail_keeps_cursor_when_color_changes(self):
         class ColorChangingHost(InteractiveHost):
             def color_enabled(self):
