@@ -410,7 +410,13 @@ def _key_suffix(key: str, width: int) -> str:
     if remaining <= 0:
         return "…"
     start = max(0, len(key) - 2 * width)
-    clusters = list(_clusters(key[start:]))
+    clusters: list[str] = []
+    for cluster in _clusters(key[start:]):
+        first = cluster[0]
+        if clusters and (unicodedata.category(first).startswith("M") or "\U0001f3fb" <= first <= "\U0001f3ff"):
+            clusters[-1] += cluster
+        else:
+            clusters.append(cluster)
     suffix: list[str] = []
     # A bounded slice can start inside a display cluster.
     for index in range(len(clusters) - 1, int(start > 0) - 1, -1):
@@ -1289,7 +1295,7 @@ def _footer_lines(
         horizontal = f"x {horizontal_offset} {cues}"
         status = f"{status} • {horizontal}" if state.copy_notice or selected else f"{horizontal} • {status}"
         required.insert(0, horizontal)
-    if selected or state.copy_notice or state.message_is_error:
+    if selected or state.copy_notice or role == "error":
         focused_path = None
     help_text = (
         ("←/→ pan • ? help • q close" if horizontal_offset or max_horizontal_offset else "? help • q close")

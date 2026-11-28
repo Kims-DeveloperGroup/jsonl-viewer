@@ -116,6 +116,15 @@ class CursorTests(unittest.TestCase):
                     self.assertLessEqual(_text_cells(narrow), 54)
                     self.assertIn("source line 1", narrow)
 
+    def test_footer_clips_emoji_with_its_modifier(self):
+        key = "a" * 200 + "👍🏽" + "t" * 50
+        for width, suffix in ((120, "t" * 50), (121, "👍🏽" + "t" * 50)):
+            with self.subTest(width=width):
+                view = _View(_source({key: "target"}), size=(width, 24))
+                view.state = replace(view.state, mode=ViewMode.VERBOSE)
+                footer = view.step("search\ttarget").text.splitlines()[-2]
+                self.assertTrue(footer.endswith(f'Key: $["…{suffix}"]'), footer)
+
     def test_footer_fits_decomposed_keys_by_display_width(self):
         key = "e\u0301" * 30
         view = _View(_source({key: "visible"}), size=(60, 14))
