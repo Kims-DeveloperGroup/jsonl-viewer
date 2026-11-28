@@ -63,6 +63,7 @@ _ANSI = {
     "plain": "0",
 }
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
+_DOTTED_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 @dataclass(frozen=True, slots=True)
@@ -391,6 +392,67 @@ def _clip_text(value: str, width: int) -> str:
         return "…"[:width]
     piece, _, _ = _take_cells(value, width - 1)
     return piece + "…"
+
+
+def _key_suffix(key: str, width: int) -> str:
+    """Keep whole escaped clusters from the tail of an oversized key."""
+    remaining = width - len('["…"]')
+    if remaining <= 0:
+        return "…"
+    start = max(0, len(key) - 2 * width)
+    clusters = list(_clusters(key[start:]))
+    suffix: list[str] = []
+    # A bounded slice can start inside a display cluster.
+    for index in range(len(clusters) - 1, int(start > 0) - 1, -1):
+        token = _safe_json_token(clusters[index])[1:-1]
+        cells = _text_cells(token)
+        if cells > remaining:
+            break
+        suffix.append(token)
+        remaining -= cells
+    return '["…' + "".join(reversed(suffix)) + '"]' if suffix else "…"
+
+
+def _key_path(path: JSONPath, width: int) -> str:
+    """Format from the leaf up and reserve one cell for the root or ellipsis."""
+    remaining = width - 1
+    pieces: list[str] = []
+    for part in reversed(path):
+        if isinstance(part, int):
+            piece = f"[{part}]"
+        elif len(part) > remaining:
+            piece = ""
+        elif _DOTTED_KEY.fullmatch(part):
+            piece = "." + part
+        else:
+            piece = "[" + _safe_json_token(part) + "]"
+        cells = _text_cells(piece)
+        if not piece or cells > remaining:
+            if not pieces and isinstance(part, str):
+                suffix = _key_suffix(part, remaining)
+                if suffix != "…":
+                    return ("$" if len(path) == 1 else "…") + suffix
+            return "…" + "".join(reversed(pieces))
+        pieces.append(piece)
+        remaining -= cells
+    return "$" + "".join(reversed(pieces))
+
+
+def _footer_key_status(status: str, path: JSONPath | None, *, width: int,
+                       separator: str, required: str = "") -> str:
+    status = _neutralize_text(status)
+    if not path:
+        return _clip_text(status, width)
+    label = "Key: "
+    required = _neutralize_text(required)
+    prefix = required + separator if required else ""
+    available = width - _text_cells(prefix) - len(label)
+    if available < 2:
+        return _clip_text(status, width)
+    display = label + _key_path(path, available)
+    if status and _text_cells(status) + _text_cells(separator + display) <= width:
+        return status + separator + display
+    return prefix + display
 
 
 def _utf8_prefix(value: str, maximum: int) -> tuple[str, int, int]:
@@ -1144,10 +1206,12 @@ def _footer_lines(
     projection_facts: _ProjectionFacts | _ProjectionSummary | None,
     horizontal_offset: int = 0,
     max_horizontal_offset: int = 0,
+    focused_path: JSONPath | None = None,
 ) -> list[tuple[str, str]]:
     if state.prompt is not None:
         return _prompt_lines(state.prompt, width=width)
     status = ""
+    required: list[str] = []
     role = "footer"
     if state.search is not None:
         search = state.search
@@ -1156,21 +1220,22 @@ def _footer_lines(
             if search.current_index is None
             else f"{search.current_index + 1}/{len(search.occurrences)}"
         )
-        status = (
-            f"{position} occurrences • Search all text={_neutralize_text(search.query)!r} • "
-            "⟦active⟧ • n/N"
-        )
+        summary = f"{position} occurrences • Search all text={_neutralize_text(search.query)!r}"
+        required.append(summary)
+        status = f"{summary} • ⟦active⟧ • n/N"
         projection_status = _projection_footer_pieces(projection_facts)
         if projection_status:
             status = f"{status} • {' • '.join(projection_status)}"
         if state.message:
             status = f"{state.message} • {status}"
+            required.insert(0, state.message)
             role = "error" if state.message_is_error else "warning"
     elif state.message:
         status = state.message
         projection_status = _projection_footer_pieces(projection_facts)
         if projection_status:
             status = f"{status} • {' • '.join(projection_status)}"
+        required.extend((state.message, *projection_status))
         role = "error" if state.message_is_error else "warning"
     elif snapshot is not None and snapshot.records:
         selected = snapshot.records[state.focused_record]
@@ -1192,9 +1257,12 @@ def _footer_lines(
             and projection_status
         ):
             pieces.append(projection_status.pop(0))
+            required.append(pieces[-1])
         if width_clipped:
             pieces.append("width clipped")
+            required.append(pieces[-1])
         pieces.extend(projection_status)
+        required.extend(projection_status)
         status = " • ".join(pieces)
         role = "muted" if projection_status or width_clipped else "footer"
     if not status:
@@ -1207,13 +1275,17 @@ def _footer_lines(
         cues = ("←" if horizontal_offset else "") + ("→" if horizontal_offset < max_horizontal_offset else "")
         horizontal = f"x {horizontal_offset} {cues}"
         status = f"{status} • {horizontal}" if state.copy_notice or selected else f"{horizontal} • {status}"
+        required.insert(0, horizontal)
+    if selected or state.copy_notice or state.message_is_error:
+        focused_path = None
     help_text = (
         ("←/→ pan • ? help • q close" if horizontal_offset or max_horizontal_offset else "? help • q close")
         if width < 100
         else "←/→ pan • h/j/k/l • J/K keys • Enter fold • ↑/↓ • PgUp/Dn • / search • n/N • m • ? help • q close"
     )
     return [
-        (_clip_text(_neutralize_text(status), width), role),
+        (_footer_key_status(status, focused_path, width=width, separator=" • ",
+                            required=" • ".join(required)), role),
         (_clip_text(help_text, width), "footer"),
     ]
 
@@ -1461,12 +1533,15 @@ def render_frame(
             )
             for cell in characters
         )
-    footer = _footer_lines(
-        snapshot, state, spec=spec, width=width, width_clipped=width_clipped,
-        projection_facts=selected_projection_facts,
-        horizontal_offset=horizontal_offset if has_data else 0,
-        max_horizontal_offset=max_horizontal_offset,
-    )[:footer_budget]
+    footer = []
+    if footer_budget:
+        footer = _footer_lines(
+            snapshot, state, spec=spec, width=width, width_clipped=width_clipped,
+            projection_facts=selected_projection_facts,
+            horizontal_offset=horizontal_offset if has_data else 0,
+            max_horizontal_offset=max_horizontal_offset,
+            focused_path=focused.property.path if focused is not None and focused.property else None,
+        )[:footer_budget]
     rendered_body: list[str] = []
     idle_body: list[str] = []
     for row, line in enumerate(body, start=len(header)):
@@ -1510,6 +1585,7 @@ def render_frame(
                          for row, line in enumerate(body, start=len(header))
                          if isinstance(line, _RecordLine)),
         idle_text="\n".join((rendered_header + idle_body + rendered_footer)[:height]),
+        focused_cell=focused,
     )
 
 
@@ -1552,7 +1628,9 @@ def clip_painted_frame(frame: RenderResult, rows: int) -> RenderResult:
     height = min(frame.rows, max(0, rows))
     if height == frame.rows:
         return frame
+    focused = frame.focused_cell
     return replace(frame, rows=height, text="\n".join(frame.text.splitlines()[:height]),
+                   focused_cell=focused if focused is not None and focused.screen_row < height else None,
                    idle_text="\n".join(frame.idle_text.splitlines()[:height]) if frame.idle_text else None,
                    characters=tuple(cell for cell in frame.characters if cell.screen_row < height),
                    body_lines=tuple(line for line in frame.body_lines if line.screen_row < height))

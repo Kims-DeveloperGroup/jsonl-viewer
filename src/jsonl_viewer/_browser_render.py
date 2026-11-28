@@ -7,7 +7,10 @@ from dataclasses import replace
 from ._catalog import Catalog
 from ._cell_layout import clusters, text_cells
 from ._model import BrowserFrame, BrowserHit, BrowserState, Snapshot
-from ._render import RenderSession, _clip_text, _neutralize_text, clip_painted_frame, render_frame, strip_ansi
+from ._render import (
+    RenderSession, _clip_text, _footer_key_status, _neutralize_text, clip_painted_frame,
+    render_frame, strip_ansi,
+)
 from ._selection import selection_label
 from .contracts import ViewerSpec
 
@@ -401,7 +404,8 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
     if split or not show_detail:
         for index in range(body_height):
             hits.append(BrowserHit("list_area", -1, len(header) + index, 0, left_width))
-    notice = state.error or state.notice or state.detail.message or (catalog.notices[0] if catalog.notices else "")
+    current_notice = state.error or state.notice or state.detail.message
+    notice = current_notice or (catalog.notices[0] if catalog.notices else "")
     selected = selection_label(state.detail.selection, state.detail.selection_count)
     if selected and not state.detail.copy_notice:
         notice = selected
@@ -412,7 +416,9 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
         selected_matches = (query in selected_item.label.casefold()
                             or query in (selected_item.display_id or selected_item.id).casefold())
     if not selected_matches:
-        notice = "Selected item is outside name results; detail retained. " + notice
+        retained = "Selected item is outside name results; detail retained."
+        notice = f"{retained} {notice}".rstrip()
+        current_notice = f"{retained} {current_notice or ''}".rstrip()
     if result.unavailable and not state.detail.copy_notice and not selected:
         notice = f"Search coverage incomplete: {len(result.unavailable)} target(s) · " + result.unavailable[0][1]
     position = _occurrence(state)
@@ -426,6 +432,13 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
         keys = "↑/↓ groups · Enter detail · t name find · ,/. info · Tab focus"
     else:
         keys = "↑/↓ records · Tab list · h/j/k/l cursor · Enter fold · [/] sections"
+    focused = detail_frame.focused_cell if detail_frame is not None else None
+    if (state.focus == "detail" and state.panel is None and focused is not None and focused.property
+            and not (state.error or state.detail.message_is_error or state.detail.copy_notice
+                     or selected or result.unavailable)):
+        required = " · ".join(piece for piece in (position, current_notice) if piece)
+        status = _footer_key_status(status.removesuffix(" · "), focused.property.path, width=width,
+                                    separator=" · ", required=required)
     footer = [_paint(_pad(_fit(status, width), width), state, color, "meta"),
               _paint(_pad(_fit(layout + " · " + keys + " · v layout · p " + state.appearance.title() + " · f filters · / search · ? help · q close", width), width), state, color)]
     return BrowserFrame("\n".join(header + body + footer), detail_frame,

@@ -16,5 +16,5 @@ JSONL VIEWER • READ ONLY • SIMPLE | Session: session-01 | Conversation: conv
 >    L14 │     }
 >    L15 │   }
 >    L16 │ }
-First sibling. • JSON display 2 expanded, 0 skipped, 0 truncated
+First sibling. • JSON display 2 expanded, 0 skipped, 0 truncated • Key: $.timestamp
 ←/→ pan • h/j/k/l • J/K keys • Enter fold • ↑/↓ • PgUp/Dn • / search • n/N • m • ? help • q close

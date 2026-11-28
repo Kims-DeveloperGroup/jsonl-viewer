@@ -246,6 +246,9 @@ input behavior remain available.
 The main footer keeps `Occurrence i/N` separate from total item/record/match
 counts, including at narrow widths and while modal drafts are open. The query
 editor's Scope row uses Left/Right to choose All text or a configured scope.
+In detail focus, the same status row shows the key path under the cursor.
+The path follows the key's value and clears when focus moves back to the list
+or the detail body is hidden.
 Enter on a filter field completes that field; Apply/Search on its action row
 commits the whole corresponding draft. Escape inside a filter field cancels
 that local edit; Escape at panel level cancels the entire panel.

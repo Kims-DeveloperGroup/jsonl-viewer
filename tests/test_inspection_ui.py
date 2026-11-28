@@ -48,6 +48,28 @@ class InspectionUiTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(source).digest(), digest)
         return host
 
+    def test_footer_key_path_follows_caret_and_is_hidden_outside_detail(self):
+        source = jsonl({"items": [False, {"name": "target"}]}, {"next": "second"})
+        spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
+        for layout in ((), (_text("v"),)):
+            with self.subTest(layout=layout):
+                host = self._view((*layout, PaintedClick('"name"', "target"),
+                                   Checkpoint("value"), _key("tab"), Checkpoint("list"),
+                                   _key("tab"), Checkpoint("detail"), _text("?"), Checkpoint("help"),
+                                   _key("escape"), (90, 7), Checkpoint("hidden"),
+                                   (90, 24), Checkpoint("restored"), *_search("target"),
+                                   Checkpoint("search")),
+                                  source=source, spec=spec, size=(90, 24))
+
+                def status(name):
+                    return strip_ansi(host.checkpoints[name]).splitlines()[-2]
+
+                for name in ("value", "detail", "restored", "search"):
+                    self.assertIn("Key: $.items[1].name", status(name), name)
+                for name in ("list", "help", "hidden"):
+                    self.assertNotIn("Key: ", status(name), name)
+                self.assertIn("Occurrence 1/1", status("search"))
+
     def test_short_detail_pane_keeps_the_plain_cursor_visible(self):
         source = jsonl({"content": list(range(60))})
         spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")

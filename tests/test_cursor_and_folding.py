@@ -10,7 +10,7 @@ import unittest
 from jsonl_viewer import ViewerSpec, view_jsonl
 from jsonl_viewer._input import parse_jsonl
 from jsonl_viewer._model import FoldIdentity, ViewState
-from jsonl_viewer._render import _text_cells, render_frame, strip_ansi
+from jsonl_viewer._render import _text_cells, clip_painted_frame, render_frame, strip_ansi
 from jsonl_viewer.engine import _accept_frame, _transition
 from tests.support import FakeHost, styled_text, without_caret
 
@@ -63,6 +63,55 @@ class _View:
 
 
 class CursorTests(unittest.TestCase):
+    def test_footer_tracks_key_and_value_ownership(self):
+        view = _View(_source({"content": {"items": [False, {"name": "value"}]}}))
+        root = view.render()
+        self.assertNotIn("Key: ", root.text)
+        paths = (
+            ("n", ("content", "items", 1, "name"), "$.content.items[1].name"),
+            ("v", ("content", "items", 1, "name"), "$.content.items[1].name"),
+            ("f", ("content", "items"), "$.content.items"),
+        )
+        for text, owner, path in paths:
+            with self.subTest(text=text):
+                cell = next(cell for cell in root.characters
+                            if cell.property == FoldIdentity(0, owner) and cell.text == text)
+                frame = view.focus(cell)
+                self.assertIn(f"Key: {path}", frame.text.splitlines()[-2])
+                self.assertIsNotNone(frame.focused_cell)
+                clipped = clip_painted_frame(frame, frame.focused_cell.screen_row)
+                self.assertIsNone(clipped.focused_cell)
+
+        folded = view.toggle(("content", "items"))
+        self.assertIn("Key: $.content.items", folded.text.splitlines()[-2])
+        self.assertNotIn("Key: ", view.step("help").text)
+        self.assertNotIn("Key: ", _View(_source([True])).step("cursor_down").text)
+
+    def test_footer_quotes_keys_and_clips_only_whole_clusters_and_escapes(self):
+        keys = ("", 'a.b "한"\n\x1b\\', "길" * 700 + '\x1b"e\u0301한')
+        view = _View(_source({"content": {key: 3 for key in keys}}), size=(125, 25))
+        frame = view.render()
+        expected = (
+            '$.content[""]',
+            r'$.content["a.b \"한\"\n\u001b\\"]',
+            r'…["…' + "길",
+        )
+        for key, path in zip(keys, expected):
+            with self.subTest(key=key[-16:]):
+                anchor = next(cell for cell in frame.characters
+                              if cell.key_anchor and cell.property == FoldIdentity(0, ("content", key)))
+                status = view.focus(anchor).text.splitlines()[-2]
+                self.assertIn(f"Key: {path}", status)
+                self.assertNotIn("\x1b", status)
+                self.assertLessEqual(_text_cells(status), 125)
+                if key == keys[-1]:
+                    self.assertTrue(status.endswith(r'\u001b\"' + 'e\u0301한"]'))
+                    view.size = (46, 25)
+                    narrow = view.render().text.splitlines()[-2]
+                    self.assertIn('Key: …["…', narrow)
+                    self.assertTrue(narrow.endswith(r'\u001b\"' + 'e\u0301한"]'))
+                    self.assertLessEqual(_text_cells(narrow), 46)
+
     def test_initial_character_is_readable_inverse_or_plain_caret(self):
         source = _source({"content": {"value": 1}})
         frames = []
