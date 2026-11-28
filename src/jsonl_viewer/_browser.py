@@ -442,8 +442,11 @@ def transition_browser(state: BrowserState, event: str | None, snapshot: Snapsho
                 if remainder:
                     current, closed = _modal_key(current, "", remainder, snapshot, catalog)
                 return current, closed
-            frame = render_browser(spec, current, snapshot, catalog, columns=frame.columns,
-                                   rows=frame.rows, color=frame.color, session=session)
+            if offset + 1 < len(text):
+                frame = render_browser(spec, current, snapshot, catalog, columns=frame.columns,
+                                       rows=frame.rows, color=frame.color, session=session)
+                if frame.detail is not None:
+                    current = replace(current, detail=_accept_frame(current.detail, frame.detail))
         return current, False
     if key in {"q", "eof"}:
         return state, True
@@ -557,7 +560,7 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
     copy_to_clipboard = getattr(host, "copy_to_clipboard", None)
     autoscroll_active = None
     input_mode = None
-    geometry: tuple[int, int] | None = None
+    geometry: tuple[int, int, bool] | None = None
     while True:
         desired = "text" if state.panel in {"search", "list_find"} and state.panel_index == 0 else "command"
         if desired != input_mode:
@@ -565,11 +568,14 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
                 notifier(desired)
             input_mode = desired
         columns, rows = host.terminal_size()
-        if geometry is not None and geometry != (columns, rows):
-            detail = clear_selection(state.detail) if state.detail.selection is not None and state.detail.selection.dragging else state.detail
-            state = replace(state, detail=replace(detail, reveal_cursor=True))
-        geometry = (columns, rows)
         color = bool(host.color_enabled())
+        current_geometry = (columns, rows, color)
+        if geometry is not None and geometry != current_geometry:
+            detail = state.detail
+            if geometry[:2] != current_geometry[:2] and detail.selection is not None and detail.selection.dragging:
+                detail = clear_selection(detail)
+            state = replace(state, detail=replace(detail, reveal_cursor=True))
+        geometry = current_geometry
         frame = render_browser(spec, state, snapshot, catalog, columns=columns, rows=rows,
                                color=color, session=session)
         retained = _retain_detail_cursor(state, frame, catalog)

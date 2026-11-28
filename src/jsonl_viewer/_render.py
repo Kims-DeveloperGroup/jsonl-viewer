@@ -273,12 +273,18 @@ class RenderSession:
         return layout
 
     def navigation_column(self, spec: ViewerSpec, snapshot: Snapshot, state: ViewState,
-                          index: int, row: int, preferred: int, direction: str) -> int | None:
+                          index: int, row: int, preferred: int, direction: str,
+                          columns: int) -> int | None:
         """Find the body column on a single destination row without painting."""
         self.bind(spec, snapshot)
         projection = self.projection(snapshot.records[index], index, spec, state)
+        line = projection.lines[row]
+        if line.expanded_line_index is not None:
+            number = self.line_start(index, spec, state.mode) + line.expanded_line_index + 1
+            if _gutter_columns(len(str(index + 1)), len(str(number)), compact=columns < 48) >= columns:
+                return None
         layout = self.layout(index, projection, row)
-        segments = projection.lines[row].segments
+        segments = line.segments
         if direction in {"cursor_left", "cursor_right"}:
             backward = direction == "cursor_left"
             indices = range(len(segments) - 1, -1, -1) if backward else range(len(segments))
@@ -860,6 +866,10 @@ def _record_line(index: int, row: int, projection: _RecordProjection,
                        row == len(projection.lines) - 1)
 
 
+def _gutter_columns(record_digits: int, line_digits: int, *, compact: bool) -> int:
+    return record_digits + line_digits + (4 if compact else 8)
+
+
 def _gutter_line(line: _RecordLine, record_digits: int, line_digits: int,
                  *, compact: bool) -> _RecordLine:
     record = (f"R{str(line.record_index + 1).rjust(record_digits)}"
@@ -870,7 +880,7 @@ def _gutter_line(line: _RecordLine, record_digits: int, line_digits: int,
               _Segment(record + ("" if compact else " ") + label, "gutter"),
               _Segment("│" if compact else " │ ", "gutter"))
     return _RecordLine(gutter + line.segments[1:], line.record_index, line.line_index,
-                       record_digits + line_digits + (4 if compact else 8),
+                       _gutter_columns(record_digits, line_digits, compact=compact),
                        line.layout, line.body_cells, line.expanded_line_number, line.first_visible,
                        line.last_in_record)
 
@@ -1268,10 +1278,10 @@ def render_frame(
     session = session or RenderSession()
     session.bind(spec, snapshot)
     width = min(MAX_COLUMNS, max(MIN_COLUMNS, columns))
-    height = min(MAX_ROWS, max(MIN_ROWS, rows))
+    height = min(MAX_ROWS, max(MIN_ROWS if chrome else 1, rows))
     has_data = (not state.help_visible and diagnostic is None
                 and snapshot is not None and bool(snapshot.records))
-    caret_rows = int(has_data and not color)
+    caret_rows = int(has_data and not color and height > 1)
     footer_budget = 1 if caret_rows and height == MIN_ROWS and state.prompt is None else 2
     header = _header_lines(spec, state, width=width) if chrome else []
     if not chrome:
@@ -1342,7 +1352,7 @@ def render_frame(
         line_digits = max((len(str(line.expanded_line_number)) for line in record_lines
                            if line.expanded_line_number is not None), default=1)
         compact = width < 48
-        next_gutter_columns = record_digits + line_digits + (4 if compact else 8)
+        next_gutter_columns = _gutter_columns(record_digits, line_digits, compact=compact)
         if width <= next_gutter_columns:
             body = [("Too narrow", "warning")]
         else:
