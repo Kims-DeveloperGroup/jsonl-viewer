@@ -30,13 +30,14 @@ def _scoped_detail(detail: ViewState, records: tuple[int, ...], body_rows: int =
     if not detail.continuous_detail:
         return detail
     detail = replace(detail, continuous_detail=False)
-    if not records or detail.selected_index in records:
-        return detail
     cursor = detail.cursor
-    if cursor is not None and cursor.record_index in records:
+    if (cursor is not None and cursor.record_index != detail.selected_index
+            and cursor.record_index in records):
         return replace(detail, selected_index=cursor.record_index,
                        record_line_offset=max(0, cursor.line_index - body_rows + 1),
                        reveal_cursor=True)
+    if not records or detail.selected_index in records:
+        return detail
     return replace(detail, selected_index=records[0], record_line_offset=0,
                    cursor=None, preferred_column=None)
 

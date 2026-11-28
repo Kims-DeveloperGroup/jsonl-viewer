@@ -145,6 +145,26 @@ class InspectionUiTests(unittest.TestCase):
         self.assertIn("keep-last", frame)
         self.assertNotIn("excluded-record", frame)
 
+    def test_continuous_cursor_follows_source_order_across_interleaved_items(self):
+        source = jsonl("first", "middle", "last")
+        group = Group("outer", "Outer", (1, 3))
+        spec = ViewerSpec(inspection=Inspection(groups=(group,)), input_protocol="keys")
+        host = self._view((_text("j"), Checkpoint("middle"), _text("j"), Checkpoint("last")),
+                          source=source, spec=spec, size=(100, 18))
+        self.assertIn("Item 2/2", host.checkpoints["middle"])
+        self.assertIn("Item 1/2 · Record 2/2", host.checkpoints["last"])
+
+    def test_explicit_record_navigation_starts_from_the_focused_record_after_scroll(self):
+        source = jsonl("first", "second", "third", "fourth")
+        group = Group("mixed", "Mixed", (1, 2, 3, 4), sections=(
+            Section("first", "First", (1,)), Section("other", "Other", (2, 3, 4))))
+        spec = ViewerSpec(inspection=Inspection(groups=(group,)), input_protocol="keys")
+        host = self._view((_text("j"), _text("j"), Checkpoint("third"),
+                           _key("down"), Checkpoint("fourth")),
+                          source=source, spec=spec, size=(120, 18))
+        self.assertIn("Record 3/4", host.checkpoints["third"])
+        self.assertIn("Record 4/4", host.checkpoints["fourth"])
+
     def test_detail_scroll_reveals_one_new_row_in_single_and_split(self):
         source = jsonl({"content": [f"ROW-{n:03d}" for n in range(90)]})
         spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")

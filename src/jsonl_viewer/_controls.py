@@ -617,6 +617,12 @@ def _cursor_transition(state: ViewState, event: str, rendered: RenderResult | No
             return _cursor_page(state, event, current, rendered, snapshot, spec, preferred, session, cursor_records)
         row = [cell for cell in characters if cell.screen_row == rows[index]]
         destination = min(row, key=lambda cell: (abs(cell.position.column - preferred), cell.position.column))
+    if cursor_records is not None and current.position.record_index != destination.position.record_index:
+        record = current.position.record_index
+        forward = event in {"cursor_down", "cursor_right"}
+        neighbor = bisect_right(cursor_records, record) if forward else bisect_left(cursor_records, record) - 1
+        if cursor_records[neighbor % len(cursor_records)] != destination.position.record_index:
+            return _cursor_page(state, event, current, rendered, snapshot, spec, preferred, session, cursor_records)
     return replace(state, cursor=destination.position, preferred_column=preferred,
                    focus_container=None, reveal_match=False, reveal_cursor=True,
                    message=None, message_is_error=False)
