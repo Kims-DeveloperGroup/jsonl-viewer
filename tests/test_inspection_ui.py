@@ -55,6 +55,18 @@ class InspectionUiTests(unittest.TestCase):
         for name, frame in host.checkpoints.items():
             self.assertTrue(any(line.strip() == "^" for line in frame.splitlines()), name)
 
+    def test_compact_detail_keeps_cursor_when_color_changes(self):
+        class ColorChangingHost(InteractiveHost):
+            def color_enabled(self):
+                return len(self.frames) < 2
+
+        spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
+        host = ColorChangingHost((_text("j"), "idle", "close"), size=(80, 10), color=True)
+        view_jsonl(jsonl({"content": list(range(60))}), spec, host)
+        lines = host.frames[-1].splitlines()
+        caret = next(index for index, line in enumerate(lines) if line.strip() == "^")
+        self.assertIn('"content"', lines[caret - 1])
+
     def test_batched_detail_input_matches_individual_keys_across_gutter_widths(self):
         source = jsonl({"content": list(range(60))})
         spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
