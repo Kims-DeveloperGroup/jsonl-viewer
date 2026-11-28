@@ -286,6 +286,8 @@ def _detail_event(state: BrowserState, event: str, snapshot: Snapshot, catalog: 
                                 columns=rendered.columns, rows=rendered.rows, color=rendered.color,
                                 session=session, visible_indices=section_records, chrome=False)
         state = replace(state, detail=_accept_frame(scoped, rendered))
+    if state.detail.continuous_detail and action == "toggle_mode":
+        state = replace(state, detail=_scoped_detail(state.detail, section_records, rendered.body_rows))
     detail, _ = _transition(state.detail, action, snapshot, spec,
                             page_size=rendered.body_rows,
                             selected_line_count=rendered.selected_line_count,
@@ -318,6 +320,11 @@ def _detail_event(state: BrowserState, event: str, snapshot: Snapshot, catalog: 
             cursor = CursorPosition(index, last, column or 0)
         detail = replace(detail, selected_index=index, cursor=cursor, record_line_offset=offset,
                          horizontal_offset=0, reveal_cursor=cursor is not None)
+    return _follow_detail(state, detail, catalog)
+
+
+def _follow_detail(state: BrowserState, detail: ViewState, catalog: Catalog) -> BrowserState:
+    """Keep item and section metadata aligned with the resulting detail focus."""
     focus_record = detail.selected_index
     if detail.continuous_detail:
         focus = detail.cursor or detail.focus_container
@@ -348,7 +355,7 @@ def _mouse_event(state: BrowserState, event: str, snapshot: Snapshot, catalog: C
         local = MouseEvent(mouse.button, mouse.column - frame.detail_column,
                            mouse.row - frame.detail_row, mouse.phase)
         detail = drag_mouse(state.detail, local, snapshot, spec, frame.detail, session)
-        return replace(state, detail=detail)
+        return _follow_detail(state, detail, catalog) if detail.continuous_detail else replace(state, detail=detail)
     if mouse.action in {"drag", "release"}:
         return state
     if not (1 <= mouse.column <= frame.columns and 1 <= mouse.row <= frame.rows):
@@ -417,7 +424,8 @@ def transition_browser(state: BrowserState, event: str | None, snapshot: Snapsho
                                     selected_line_count=frame.detail.selected_line_count,
                                     rendered=frame.detail, session=session,
                                     document_indices=state.detail.selection.records)
-            return replace(state, detail=detail), False
+            moved = _follow_detail(state, detail, catalog) if detail.continuous_detail else replace(state, detail=detail)
+            return moved, False
         return state, False
     if event.startswith("mouse\t"):
         if spec.input_protocol != "keys":
@@ -484,9 +492,8 @@ def transition_browser(state: BrowserState, event: str | None, snapshot: Snapsho
                     current, closed = _modal_key(current, "", remainder, snapshot, catalog)
                 return current, closed
             if offset + 1 < len(text):
-                frame = render_browser(spec, current, snapshot, catalog, columns=frame.columns,
-                                       rows=frame.rows, color=frame.color, session=session)
-                current = _accept_detail_frame(current, frame)
+                current, frame = _prepare_detail_frame(spec, current, snapshot, catalog, session,
+                                                       frame.columns, frame.rows, frame.color)
         return current, False
     if key in {"q", "eof"}:
         return state, True
@@ -592,6 +599,19 @@ def _retain_detail_cursor(state: BrowserState, frame: BrowserFrame, catalog: Cat
                                         record_line_offset=offset))
 
 
+def _prepare_detail_frame(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
+                          catalog: Catalog, session: RenderSession, columns: int,
+                          rows: int, color: bool) -> tuple[BrowserState, BrowserFrame]:
+    frame = render_browser(spec, state, snapshot, catalog, columns=columns,
+                           rows=rows, color=color, session=session)
+    retained = _retain_detail_cursor(state, frame, catalog)
+    if retained is not state:
+        state = retained
+        frame = render_browser(spec, state, snapshot, catalog, columns=columns,
+                               rows=rows, color=color, session=session)
+    return _accept_detail_frame(state, frame), frame
+
+
 def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
                  diagnostic: InputDiagnostic | None = None) -> None:
     """Run without acquiring or closing the caller-owned host."""
@@ -624,14 +644,8 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
                 detail = clear_selection(detail)
             state = replace(state, detail=replace(detail, reveal_cursor=True))
         geometry = current_geometry
-        frame = render_browser(spec, state, snapshot, catalog, columns=columns, rows=rows,
-                               color=color, session=session)
-        retained = _retain_detail_cursor(state, frame, catalog)
-        if retained is not state:
-            state = retained
-            frame = render_browser(spec, state, snapshot, catalog, columns=columns, rows=rows,
-                                   color=color, session=session)
-        state = _accept_detail_frame(state, frame)
+        state, frame = _prepare_detail_frame(spec, state, snapshot, catalog, session,
+                                             columns, rows, color)
         desired_scroll = selection_autoscroll(state.detail, frame.detail)
         if desired_scroll != autoscroll_active:
             if callable(scroll_notifier):

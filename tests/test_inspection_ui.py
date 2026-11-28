@@ -154,6 +154,39 @@ class InspectionUiTests(unittest.TestCase):
         self.assertIn("Item 2/2", host.checkpoints["middle"])
         self.assertIn("Item 1/2 · Record 2/2", host.checkpoints["last"])
 
+    def test_batch_retains_the_cursor_when_omitted_records_enter_the_view(self):
+        source = jsonl("first", list(range(36)), "third", {"fourth": 4})
+        group = Group("outer", "Outer", (1, 3))
+        spec = ViewerSpec(inspection=Inspection(groups=(group,)), input_protocol="keys")
+        events = (PaintedClick('"third"', "third"),)
+        together = self._view((*events, _text("jj"), Checkpoint("done")), source=source, spec=spec, size=(100, 18))
+        separate = self._view((*events, _text("j"), _text("j"), Checkpoint("done")),
+                              source=source, spec=spec, size=(100, 18))
+        self.assertIn("record:4", separate.checkpoints["done"])
+        self.assertEqual(together.checkpoints["done"], separate.checkpoints["done"])
+
+    def test_toggle_mode_keeps_the_focused_item_after_record_overlap(self):
+        source = jsonl("first", {"second": 2})
+        spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
+        host = self._view((_text("j"), Checkpoint("crossed"), _text("m"), Checkpoint("mode")),
+                          source=source, spec=spec)
+        for name in ("crossed", "mode"):
+            self.assertIn("record:2", host.checkpoints[name])
+        self.assertIn("Switched to Verbose mode.", host.checkpoints["mode"])
+
+    def test_continuous_drag_retains_the_item_selected_by_the_cursor(self):
+        source = jsonl(*({"a": f"string{n}"} for n in range(1, 8)))
+        spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
+        host = self._view((_text("jjj"), PaintedClick('"string2"', "string2"),
+                           "mouse\t32\t17\t17\tpress", *("idle" for _ in range(12)),
+                           "mouse\t0\t17\t17\trelease", _text("l"), Checkpoint("dragged"),
+                           _text("a"), Checkpoint("annotations"),
+                           _key("escape"), _key("down"), Checkpoint("down")),
+                          source=source, spec=spec, size=(100, 18))
+        self.assertIn("record:5", host.checkpoints["dragged"])
+        self.assertIn("Identity: record:5", host.checkpoints["annotations"])
+        self.assertIn("record:6", host.checkpoints["down"])
+
     def test_explicit_record_navigation_starts_from_the_focused_record_after_scroll(self):
         source = jsonl("first", "second", "third", "fourth")
         group = Group("mixed", "Mixed", (1, 2, 3, 4), sections=(
