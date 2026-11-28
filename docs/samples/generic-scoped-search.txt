@@ -24,5 +24,5 @@ Item 1/1 · Record 2/5 · Trace A · trace-a · a Full annotations
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-Occurrence 1/1 · Focus: Detail ·                                                                                                            
+Occurrence 1/1 · Focus: Detail · Key: $.message                                                                                             
 Single · ↑/↓ records · Tab list · h/j/k/l cursor · Enter fold · [/] sections · v layout · p Dark · f filters · / search · ? help · q close  

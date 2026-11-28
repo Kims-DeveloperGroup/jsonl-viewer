@@ -234,6 +234,7 @@ class RenderResult:
     body_width: int = 74
     gutter_columns: int = 0
     body_lines: tuple[BodyLine, ...] = ()
+    focused_cell: VisibleCharacter | None = None
 
 
 @dataclass(frozen=True, slots=True)

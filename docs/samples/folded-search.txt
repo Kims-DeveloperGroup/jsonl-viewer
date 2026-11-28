@@ -11,5 +11,5 @@ JSONL VIEWER • READ ONLY • SIMPLE | Session: session-01 | Conversation: conv
 @    L14 │     }
 @    L15 │   }
 @    L16 │ }
-1/1 occurrences • Search all text='correlation token mismatch' • ⟦active⟧ • n/N • JSON display 2 ex…
+1/1 occurrences • Search all text='correlation token mismatch' • Key: ….response_text.details
 ←/→ pan • h/j/k/l • J/K keys • Enter fold • ↑/↓ • PgUp/Dn • / search • n/N • m • ? help • q close

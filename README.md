@@ -467,6 +467,14 @@ Derived layouts belong to the current view and are discarded when it closes.
 Mode, folding, search, record, and viewport changes refresh the affected data.
 The existing capture and string-preview limits remain unchanged.
 
+### Focused key paths in 0.9.5
+
+The detail footer displays the current key path as you move the character
+cursor. A key and its value share the same path, such as
+`Key: $.items[2].name`. Array elements without a key show the array's owning
+key. Keys containing punctuation or spaces use bracket notation, such as
+`$["a.b"]`. Narrow terminals show the end of a long path when space permits.
+
 ### Continuous record scrolling in 0.9.4
 
 The cursor and mouse wheel move across eligible records a row at a time.

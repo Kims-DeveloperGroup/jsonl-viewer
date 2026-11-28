@@ -12,5 +12,5 @@ Session: session-01 • Conversation: conversation-01 • Agent: agent-01
 *    L 8 │   "request_type": "response",
 *    L 9 │   "content": "The field is missing."
 *    L10 │ }
-1/4 occurrences • Search all text='r' • ⟦active⟧ • n/N
+1/4 occurrences • Search all text='r' • ⟦active⟧ • n/N • Key: $.request_type
 ? help • q close
