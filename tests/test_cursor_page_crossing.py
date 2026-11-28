@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 import json
 import unittest
+from unittest.mock import patch
 
 from jsonl_viewer import ViewerSpec, view_jsonl
-from jsonl_viewer._render import _text_cells, strip_ansi
+from jsonl_viewer._render import RenderSession, _text_cells, strip_ansi
 from tests.support import styled_text
 from tests.test_blink_and_siblings import _ObservedHost
 from tests.test_cursor_and_folding import _View, _source
@@ -30,6 +31,15 @@ def _body_position(position, gutter_columns):
 
 
 class CursorPageCrossingTests(unittest.TestCase):
+    def test_edge_preserves_the_viewport_when_the_next_gutter_cannot_fit(self):
+        view = _View(_source(*([0] * 100), {"content": list(range(10))}),
+                     size=(12, 4), color=True)
+        view.state = replace(view.state, selected_index=100)
+        with patch.object(RenderSession, "line_start", return_value=9998):
+            before = view.render()
+            self.assertTrue(before.characters)
+            self.assertEqual(view.step("cursor_down").text, before.text)
+
     def test_edges_scroll_one_row_per_key_and_keep_the_cursor_at_the_edge(self):
         source = _source({"content": ["한e\u0301🙂" * 20] * 40})
         for color in (True, False):

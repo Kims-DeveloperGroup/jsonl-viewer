@@ -47,6 +47,25 @@ class InspectionUiTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(source).digest(), digest)
         return host
 
+    def test_short_detail_pane_keeps_the_plain_cursor_visible(self):
+        source = jsonl({"content": list(range(60))})
+        spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
+        moves = tuple(event for i in range(24) for event in (_text("j"), Checkpoint(str(i))))
+        host = self._view(moves, source=source, spec=spec, size=(80, 11))
+        for name, frame in host.checkpoints.items():
+            self.assertTrue(any(line.strip() == "^" for line in frame.splitlines()), name)
+
+    def test_batched_detail_input_matches_individual_keys_across_gutter_widths(self):
+        source = jsonl({"content": list(range(60))})
+        spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
+        for color in (False, True):
+            with self.subTest(color=color):
+                params = dict(source=source, spec=spec, size=(80, 12), color=color)
+                keys = "j" * 14
+                batched = self._view((_text(keys), Checkpoint("finish")), **params)
+                individual = self._view((*(_text(k) for k in keys), Checkpoint("finish")), **params)
+                self.assertEqual(batched.checkpoints["finish"], individual.checkpoints["finish"])
+
     def test_detail_scroll_reveals_one_new_row_in_single_and_split(self):
         source = jsonl({"content": [f"ROW-{n:03d}" for n in range(90)]})
         spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")

@@ -509,7 +509,7 @@ def _cursor_page(state: ViewState, event: str, current: VisibleCharacter,
         selected, offset = _scroll_anchor(state, rendered, index, target, backward)
         gutter = rendered.gutter_columns
         column = (session or RenderSession()).navigation_column(
-            spec, snapshot, state, index, target, preferred - gutter, event)
+            spec, snapshot, state, index, target, preferred - gutter, event, rendered.columns)
         if column is None:
             return state
         position = CursorPosition(index, target, column + gutter)

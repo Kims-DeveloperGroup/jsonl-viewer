@@ -442,8 +442,11 @@ def transition_browser(state: BrowserState, event: str | None, snapshot: Snapsho
                 if remainder:
                     current, closed = _modal_key(current, "", remainder, snapshot, catalog)
                 return current, closed
-            frame = render_browser(spec, current, snapshot, catalog, columns=frame.columns,
-                                   rows=frame.rows, color=frame.color, session=session)
+            if offset + 1 < len(text):
+                frame = render_browser(spec, current, snapshot, catalog, columns=frame.columns,
+                                       rows=frame.rows, color=frame.color, session=session)
+                if frame.detail is not None:
+                    current = replace(current, detail=_accept_frame(current.detail, frame.detail))
         return current, False
     if key in {"q", "eof"}:
         return state, True

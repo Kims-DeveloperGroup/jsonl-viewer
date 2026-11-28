@@ -378,7 +378,7 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
         detail_top = len(detail_rows)
         if section.records:
             detail_frame = render_frame(spec, state.detail, snapshot=snapshot, diagnostic=None, columns=right_width,
-                                        rows=max(4, body_height - detail_top), color=color,
+                                        rows=max(1, body_height - detail_top), color=color,
                                         session=session, visible_indices=section.records, chrome=False)
             detail_frame = clip_painted_frame(detail_frame, body_height - detail_top)
             detail_rows.extend(detail_frame.text.splitlines())
