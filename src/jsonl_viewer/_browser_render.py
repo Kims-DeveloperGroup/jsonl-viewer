@@ -406,6 +406,8 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
             hits.append(BrowserHit("list_area", -1, len(header) + index, 0, left_width))
     current_notice = state.error or state.notice or state.detail.message
     notice = current_notice or (catalog.notices[0] if catalog.notices else "")
+    if not current_notice and catalog.notices:
+        current_notice = "Some fields unavailable as filters"
     selected = selection_label(state.detail.selection, state.detail.selection_count)
     if selected and not state.detail.copy_notice:
         notice = selected
@@ -421,6 +423,7 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
         current_notice = f"{retained} {current_notice or ''}".rstrip()
     if result.unavailable and not state.detail.copy_notice and not selected:
         notice = f"Search coverage incomplete: {len(result.unavailable)} target(s) · " + result.unavailable[0][1]
+        current_notice = notice
     position = _occurrence(state)
     layout = "Split" if state.layout == "split" else "Single"
     if state.layout == "split" and not split:
@@ -435,7 +438,7 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
     focused = detail_frame.focused_cell if detail_frame is not None else None
     if (state.focus == "detail" and state.panel is None and focused is not None and focused.property
             and not (state.error or state.detail.message_is_error or state.detail.copy_notice
-                     or selected or result.unavailable)):
+                     or selected)):
         required = " · ".join(piece for piece in (position, current_notice) if piece)
         status = _footer_key_status(status.removesuffix(" · "), focused.property.path, width=width,
                                     separator=" · ", required=required)

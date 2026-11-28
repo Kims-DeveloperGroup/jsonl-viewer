@@ -9,7 +9,7 @@ import unittest
 
 from jsonl_viewer import ViewerSpec, view_jsonl
 from jsonl_viewer._input import parse_jsonl
-from jsonl_viewer._model import FoldIdentity, ViewState
+from jsonl_viewer._model import FoldIdentity, ViewMode, ViewState
 from jsonl_viewer._render import _text_cells, clip_painted_frame, render_frame, strip_ansi
 from jsonl_viewer.engine import _accept_frame, _transition
 from tests.support import FakeHost, styled_text, without_caret
@@ -88,12 +88,15 @@ class CursorTests(unittest.TestCase):
         self.assertNotIn("Key: ", _View(_source([True])).step("cursor_down").text)
 
     def test_footer_quotes_keys_and_clips_only_whole_clusters_and_escapes(self):
-        keys = ("", 'a.b "한"\n\x1b\\', "길" * 700 + '\x1b"e\u0301한')
+        keys = ("", 'a.b "한"\n\x1b\\', "\U0001d173", "\x01d173",
+                "길" * 700 + '\x1b"e\u0301한')
         view = _View(_source({"content": {key: 3 for key in keys}}), size=(125, 25))
         frame = view.render()
         expected = (
             '$.content[""]',
             r'$.content["a.b \"한\"\n\u001b\\"]',
+            r'$.content["\ud834\udd73"]',
+            r'$.content["\u0001d173"]',
             r'…["…' + "길",
         )
         for key, path in zip(keys, expected):
@@ -106,11 +109,38 @@ class CursorTests(unittest.TestCase):
                 self.assertLessEqual(_text_cells(status), 125)
                 if key == keys[-1]:
                     self.assertTrue(status.endswith(r'\u001b\"' + 'e\u0301한"]'))
-                    view.size = (46, 25)
+                    view.size = (54, 25)
                     narrow = view.render().text.splitlines()[-2]
                     self.assertIn('Key: …["…', narrow)
                     self.assertTrue(narrow.endswith(r'\u001b\"' + 'e\u0301한"]'))
-                    self.assertLessEqual(_text_cells(narrow), 46)
+                    self.assertLessEqual(_text_cells(narrow), 54)
+                    self.assertIn("source line 1", narrow)
+
+    def test_footer_fits_decomposed_keys_by_display_width(self):
+        key = "e\u0301" * 30
+        view = _View(_source({key: "visible"}), size=(60, 14))
+        view.state = replace(view.state, mode=ViewMode.VERBOSE)
+        anchor = next(cell for cell in view.render().characters if cell.key_anchor)
+        footer = view.focus(anchor).text.splitlines()[-2]
+        self.assertIn(f'Key: $["{key}"]', footer)
+        self.assertIn("source line 1", footer)
+
+    def test_footer_search_preserves_occurrences_and_truncated_previews(self):
+        phrase = "precise search term " * 3 + "tail"
+        source = _source({"content": {"name": phrase, "long": "x" * 5_000}})
+        view = _View(source, size=(80, 14))
+        status = view.step("search\t" + phrase).text.splitlines()[-2]
+        self.assertIn("1/1 occurrences", status)
+        self.assertIn("1 truncated", status)
+        view = _View(_source({"content": {"name": phrase}}), size=(80, 14))
+        status = view.step("search\t" + phrase).text.splitlines()[-2]
+        self.assertIn("1/1 occurrences", status)
+        self.assertIn("Key: $.content.name", status)
+        view = _View(source, size=(150, 14))
+        status = view.step("search\t" + phrase).text.splitlines()[-2]
+        self.assertIn("1 truncated", status)
+        self.assertIn("4096/5000 UTF-8 bytes", status)
+        self.assertIn("Key: $.content.name", status)
 
     def test_initial_character_is_readable_inverse_or_plain_caret(self):
         source = _source({"content": {"value": 1}})

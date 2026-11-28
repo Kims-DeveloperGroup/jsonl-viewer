@@ -394,6 +394,16 @@ def _clip_text(value: str, width: int) -> str:
     return piece + "…"
 
 
+def _path_key_token(key: str) -> str:
+    # Use JSON surrogate-pair escapes for supplementary format controls.
+    return "".join(
+        json.dumps(character)[1:-1]
+        if ord(character) > 0xFFFF and unicodedata.category(character) == "Cf"
+        else _neutralize_character(character)
+        for character in json.dumps(key, ensure_ascii=False)
+    )
+
+
 def _key_suffix(key: str, width: int) -> str:
     """Keep whole escaped clusters from the tail of an oversized key."""
     remaining = width - len('["…"]')
@@ -404,7 +414,7 @@ def _key_suffix(key: str, width: int) -> str:
     suffix: list[str] = []
     # A bounded slice can start inside a display cluster.
     for index in range(len(clusters) - 1, int(start > 0) - 1, -1):
-        token = _safe_json_token(clusters[index])[1:-1]
+        token = _path_key_token(clusters[index])[1:-1]
         cells = _text_cells(token)
         if cells > remaining:
             break
@@ -420,12 +430,13 @@ def _key_path(path: JSONPath, width: int) -> str:
     for part in reversed(path):
         if isinstance(part, int):
             piece = f"[{part}]"
-        elif len(part) > remaining:
+        # Allow several code points per cell while bounding work on giant keys.
+        elif len(part) > width * 4:
             piece = ""
         elif _DOTTED_KEY.fullmatch(part):
             piece = "." + part
         else:
-            piece = "[" + _safe_json_token(part) + "]"
+            piece = "[" + _path_key_token(part) + "]"
         cells = _text_cells(piece)
         if not piece or cells > remaining:
             if not pieces and isinstance(part, str):
@@ -448,7 +459,7 @@ def _footer_key_status(status: str, path: JSONPath | None, *, width: int,
     prefix = required + separator if required else ""
     available = width - _text_cells(prefix) - len(label)
     if available < 2:
-        return _clip_text(status, width)
+        return _clip_text(required if required and _text_cells(status) > width else status, width)
     display = label + _key_path(path, available)
     if status and _text_cells(status) + _text_cells(separator + display) <= width:
         return status + separator + display
@@ -1220,12 +1231,16 @@ def _footer_lines(
             if search.current_index is None
             else f"{search.current_index + 1}/{len(search.occurrences)}"
         )
-        summary = f"{position} occurrences • Search all text={_neutralize_text(search.query)!r}"
-        required.append(summary)
+        count = f"{position} occurrences"
+        query = _neutralize_text(search.query)
+        summary = f"{count} • Search all text={query!r}"
+        required.append(summary if _text_cells(query) <= width // 3 else count)
         status = f"{summary} • ⟦active⟧ • n/N"
         projection_status = _projection_footer_pieces(projection_facts)
         if projection_status:
             status = f"{status} • {' • '.join(projection_status)}"
+            if projection_facts and projection_facts.truncated_leaves:
+                required.extend(projection_status)
         if state.message:
             status = f"{state.message} • {status}"
             required.insert(0, state.message)
@@ -1244,10 +1259,9 @@ def _footer_lines(
             hidden = sum(
                 1 for field in selected.value if field not in spec.primary_fields
             )
-        pieces = [
-            f"Record {state.focused_record + 1}/{len(snapshot.records)}",
-            f"source line {selected.source_line}",
-        ]
+        source_line = f"source line {selected.source_line}"
+        pieces = [f"Record {state.focused_record + 1}/{len(snapshot.records)}", source_line]
+        required.append(source_line)
         if hidden:
             pieces.append(f"{hidden} fields hidden")
         projection_status = _projection_footer_pieces(projection_facts)
@@ -1260,7 +1274,6 @@ def _footer_lines(
             required.append(pieces[-1])
         if width_clipped:
             pieces.append("width clipped")
-            required.append(pieces[-1])
         pieces.extend(projection_status)
         required.extend(projection_status)
         status = " • ".join(pieces)
