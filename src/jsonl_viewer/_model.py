@@ -201,6 +201,16 @@ class ViewState:
     copy_pending: bool = False
     copy_notice: bool = False
     selection_count: int = 0
+    continuous_detail: bool = False
+
+
+    @property
+    def focused_record(self) -> int:
+        if self.continuous_detail:
+            focus = self.cursor or self.focus_container
+            if focus is not None:
+                return focus.record_index
+        return self.selected_index
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +243,7 @@ class QueryResult:
     search: SearchState | None
     matching_records: int = 0
     unavailable: tuple[tuple[int, str], ...] = ()
+    record_indices: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from bisect import bisect_left
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import Iterable
@@ -274,10 +275,11 @@ class RenderSession:
 
     def navigation_column(self, spec: ViewerSpec, snapshot: Snapshot, state: ViewState,
                           index: int, row: int, preferred: int, direction: str,
-                          columns: int) -> int | None:
+                          columns: int, *, projection: _RecordProjection | None = None) -> int | None:
         """Find the body column on a single destination row without painting."""
-        self.bind(spec, snapshot)
-        projection = self.projection(snapshot.records[index], index, spec, state)
+        if projection is None:
+            self.bind(spec, snapshot)
+            projection = self.projection(snapshot.records[index], index, spec, state)
         line = projection.lines[row]
         if line.expanded_line_index is not None:
             number = self.line_start(index, spec, state.mode) + line.expanded_line_index + 1
@@ -795,7 +797,7 @@ def _record_marker(index: int, state: ViewState, *, matched: bool) -> tuple[str,
         return "@", "current"
     if matched:
         return "*", "gutter"
-    if index == state.selected_index:
+    if index == state.focused_record:
         return ">", "current"
     return " ", "gutter"
 
@@ -1171,14 +1173,14 @@ def _footer_lines(
             status = f"{status} • {' • '.join(projection_status)}"
         role = "error" if state.message_is_error else "warning"
     elif snapshot is not None and snapshot.records:
-        selected = snapshot.records[state.selected_index]
+        selected = snapshot.records[state.focused_record]
         hidden = 0
         if state.mode is ViewMode.SIMPLE and isinstance(selected.value, dict):
             hidden = sum(
                 1 for field in selected.value if field not in spec.primary_fields
             )
         pieces = [
-            f"Record {state.selected_index + 1}/{len(snapshot.records)}",
+            f"Record {state.focused_record + 1}/{len(snapshot.records)}",
             f"source line {selected.source_line}",
         ]
         if hidden:
@@ -1310,7 +1312,11 @@ def render_frame(
         else:
             assert snapshot is not None and snapshot.records
             remaining = available_body_rows
-            visible = range(state.selected_index, len(snapshot.records)) if visible_indices is None else (i for i in visible_indices if i >= state.selected_index)
+            if visible_indices is None:
+                visible: Iterable[int] = range(state.selected_index, len(snapshot.records))
+            else:
+                start_index = bisect_left(visible_indices, state.selected_index)
+                visible = (visible_indices[i] for i in range(start_index, len(visible_indices)))
             for index in visible:
                 record = snapshot.records[index]
                 projection = session.projection(record, index, spec, state)
@@ -1320,9 +1326,10 @@ def render_frame(
                 navigable_rows.append((index, projection.navigable_rows))
                 properties.extend(PropertyMetadata(FoldIdentity(index, path), parent) for path, parent in facts.properties)
                 start = 0
+                if index == state.focused_record:
+                    selected_projection_facts = facts
                 if index == state.selected_index:
                     selected_line_count = logical_count
-                    selected_projection_facts = facts
                     effective_offset = min(state.record_line_offset, max(0, logical_count - 1))
                     focus_row = projection.match_row
                     if (state.focus_property is not None and state.cursor is None

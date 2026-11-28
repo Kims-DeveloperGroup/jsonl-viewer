@@ -31,6 +31,18 @@ def _body_position(position, gutter_columns):
 
 
 class CursorPageCrossingTests(unittest.TestCase):
+    def test_record_key_keeps_advancing_after_an_overlapping_cursor_crossing(self):
+        source = _source({"content": list(range(36))}, {"content": list(range(36))}, "third")
+        view = _View(source, size=(80, 12), color=True)
+        frame = view.render()
+        view.state = replace(view.state, record_line_offset=frame.selected_line_count - frame.body_rows)
+        frame = view.render()
+        view.focus(frame.logical_characters[-1])
+        crossed = view.step("cursor_down")
+        self.assertEqual(crossed.cursor.record_index, 1)
+        self.assertTrue(any(row.record_index == 0 for row in crossed.body_lines))
+        self.assertEqual(view.step("key\tdown").cursor.record_index, 2)
+
     def test_edge_preserves_the_viewport_when_the_next_gutter_cannot_fit(self):
         view = _View(_source(*([0] * 100), {"content": list(range(10))}),
                      size=(12, 4), color=True)

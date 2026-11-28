@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import replace
 
-from ._browser_render import list_items, render_browser
+from ._browser_render import detail_records, list_items, render_browser
 from ._catalog import Catalog, bind_catalog
 from ._controls import _accept_frame, _edit_prompt, _line_action, _safe_input, _transition, _unfold_match, drag_mouse, selection_autoscroll
 from ._model import BrowserFrame, BrowserState, CursorPosition, InputDiagnostic, PromptState, Snapshot, ViewState
 from ._mouse import MouseEvent, parse_mouse
 from ._query import evaluate
-from ._render import RenderSession, _text_cells, selection_text
+from ._render import RenderSession, render_frame, selection_text
 from ._selection import clear_selection
 from ._search import SearchLimitError
 from .contracts import ViewerHost, ViewerSpec
@@ -25,6 +26,22 @@ def _remember(state: BrowserState) -> tuple[tuple[int, int, ViewState], ...]:
     return (retained + ((state.selected, state.section, detail),))[-32:]
 
 
+def _scoped_detail(detail: ViewState, records: tuple[int, ...], body_rows: int = 1) -> ViewState:
+    if not detail.continuous_detail:
+        return detail
+    detail = replace(detail, continuous_detail=False)
+    cursor = detail.cursor
+    if (cursor is not None and cursor.record_index != detail.selected_index
+            and cursor.record_index in records):
+        return replace(detail, selected_index=cursor.record_index,
+                       record_line_offset=max(0, cursor.line_index - body_rows + 1),
+                       reveal_cursor=True)
+    if not records or detail.selected_index in records:
+        return detail
+    return replace(detail, selected_index=records[0], record_line_offset=0,
+                   cursor=None, preferred_column=None)
+
+
 def _select(state: BrowserState, catalog: Catalog, index: int, *, section: int | None = None,
             first_hit: bool = False, focus: str | None = None, remember: bool = True) -> BrowserState:
     saved = _remember(state) if remember and state.result and state.selected in state.result.items else state.navigation
@@ -33,8 +50,9 @@ def _select(state: BrowserState, catalog: Catalog, index: int, *, section: int |
     cached = next((entry for entry in reversed(saved) if entry[0] == index), None)
     if cached and section is None and not first_hit:
         _, section_index, detail = cached
+        focus_record = detail.focused_record
         if (0 <= section_index < len(item.sections)
-                and (detail.selected_index in item.sections[section_index].records
+                and (focus_record in item.sections[section_index].records
                      or not item.sections[section_index].records and detail.selected_index in item.records)):
             restored = replace(state, selected=index, section=section_index,
                                detail=replace(detail, search=search, reveal_cursor=True),
@@ -59,7 +77,7 @@ def _select(state: BrowserState, catalog: Catalog, index: int, *, section: int |
     detail = replace(state.detail, selected_index=record, record_line_offset=0,
                      horizontal_offset=0, cursor=None, preferred_column=None, search=search,
                      reveal_match=bool(hit), message=None, focus_container=None,
-                     focus_property=None, gutter_columns=0)
+                     focus_property=None, gutter_columns=0, continuous_detail=False)
     if hit:
         detail = replace(detail, folds=_unfold_match(detail, search))
     result = replace(state.result, search=search) if state.result else None
@@ -83,10 +101,12 @@ def _commit(state: BrowserState, snapshot: Snapshot, catalog: Catalog,
     committed = replace(state, filters=filters, query=query, scope=scope, result=result,
                         navigation=() if changed else state.navigation,
                         panel=None, error=None, notice=None, reset_all=False)
-    if not result.items:
-        return replace(committed, detail=replace(state.detail, search=result.search))
-    if retain:
-        return replace(committed, detail=replace(state.detail, search=result.search))
+    if not result.items or retain:
+        detail = replace(state.detail, search=result.search)
+        if changed and detail.continuous_detail:
+            records = catalog.items[state.selected].sections[state.section].records
+            detail = _scoped_detail(detail, records)
+        return replace(committed, detail=detail)
     return _select(committed, catalog, result.items[0], first_hit=query is not None, remember=not changed)
 
 
@@ -256,36 +276,60 @@ def _detail_event(state: BrowserState, event: str, snapshot: Snapshot, catalog: 
         if mouse is not None and mouse.action in {"cursor_up", "cursor_down"}:
             action = mouse.action
     action = {"left":"scroll_left", "right":"scroll_right"}.get(action, action)
+    rendered = frame.detail
+    cursor_move = action in {"cursor_up", "cursor_down", "cursor_left", "cursor_right"}
+    section_records = catalog.items[state.selected].sections[state.section].records
+    if (state.detail.continuous_detail and rendered.rows
+            and action in {"up", "down", "page_up", "page_down"}):
+        scoped = _scoped_detail(state.detail, section_records, rendered.body_rows)
+        rendered = render_frame(spec, scoped, snapshot=snapshot, diagnostic=None,
+                                columns=rendered.columns, rows=rendered.rows, color=rendered.color,
+                                session=session, visible_indices=section_records, chrome=False)
+        state = replace(state, detail=_accept_frame(scoped, rendered))
+    if state.detail.continuous_detail and action == "toggle_mode":
+        state = replace(state, detail=_scoped_detail(state.detail, section_records, rendered.body_rows))
     detail, _ = _transition(state.detail, action, snapshot, spec,
-                            page_size=frame.detail.body_rows,
-                            selected_line_count=frame.detail.selected_line_count,
-                            rendered=frame.detail, session=session,
-                            document_indices=catalog.items[state.selected].sections[state.section].records)
-    if (detail.selected_index == state.detail.selected_index
-            and action in {"cursor_up", "cursor_down", "cursor_left", "cursor_right"}):
+                            page_size=rendered.body_rows,
+                            selected_line_count=rendered.selected_line_count,
+                            rendered=rendered, session=session,
+                            document_indices=detail_records(state, catalog),
+                            cursor_records=state.result.record_indices)
+    if cursor_move and detail.cursor is not None and not detail.continuous_detail:
+        index = detail.cursor.record_index
+        position = bisect_left(section_records, index)
+        if position == len(section_records) or section_records[position] != index:
+            detail = replace(detail, continuous_detail=True)
+    if (cursor_move and detail.selected_index == state.detail.selected_index
+            and (not detail.continuous_detail or detail.cursor is None
+                 or (state.detail.cursor is not None
+                     and detail.cursor.record_index == state.detail.cursor.record_index))):
         return replace(state, detail=detail)
     allowed = (catalog.items[state.selected].records if catalog.items[state.selected].grouped
                and action in {"up", "down", "page_up", "page_down"}
-               else tuple(record for index in state.result.items for record in catalog.items[index].records))
-    if detail.selected_index not in allowed:
-        forward = action not in {"up", "page_up", "cursor_up", "cursor_left"}
+               else state.result.record_indices)
+    if not cursor_move and detail.selected_index not in allowed:
+        forward = action not in {"up", "page_up"}
         candidates = [i for i in allowed if i > state.detail.selected_index] if forward else [i for i in allowed if i < state.detail.selected_index]
         index = (min(candidates) if forward else max(candidates)) if candidates else (min(allowed) if forward else max(allowed))
         offset, cursor = 0, None
-        if action in {"page_up", "cursor_up", "cursor_left"}:
+        if action == "page_up":
             projection = session.projection(snapshot.records[index], index, spec, detail)
             last = projection.navigable_rows[-1] if projection.navigable_rows else 0
             offset = max(0, len(projection.lines) - frame.detail.body_rows)
             column = detail.preferred_column
-            if action == "cursor_left":
-                column = max(0, sum(_text_cells(segment.text) for segment in projection.lines[last].segments) - 1)
             cursor = CursorPosition(index, last, column or 0)
         detail = replace(detail, selected_index=index, cursor=cursor, record_line_offset=offset,
                          horizontal_offset=0, reveal_cursor=cursor is not None)
-    item_index = catalog.record_items[detail.selected_index]
+    return _follow_detail(state, detail, catalog)
+
+
+def _follow_detail(state: BrowserState, detail: ViewState, catalog: Catalog) -> BrowserState:
+    """Keep item and section metadata aligned with the resulting detail focus."""
+    focus_record = detail.focused_record
+    item_index = catalog.record_items[focus_record]
     item = catalog.items[item_index]
-    section = state.section if item_index == state.selected and detail.selected_index in item.sections[state.section].records else next(
-        (i for i, s in enumerate(item.sections) if detail.selected_index in s.records), 0)
+    section = state.section if item_index == state.selected and focus_record in item.sections[state.section].records else next(
+        (i for i, s in enumerate(item.sections) if focus_record in s.records), 0)
     moved = replace(state, detail=detail, selected=item_index, section=section,
                     navigation=_remember(state) if item_index != state.selected else state.navigation,
                     info_offset=0 if item_index != state.selected else state.info_offset)
@@ -307,7 +351,7 @@ def _mouse_event(state: BrowserState, event: str, snapshot: Snapshot, catalog: C
         local = MouseEvent(mouse.button, mouse.column - frame.detail_column,
                            mouse.row - frame.detail_row, mouse.phase)
         detail = drag_mouse(state.detail, local, snapshot, spec, frame.detail, session)
-        return replace(state, detail=detail)
+        return _follow_detail(state, detail, catalog) if detail.continuous_detail else replace(state, detail=detail)
     if mouse.action in {"drag", "release"}:
         return state
     if not (1 <= mouse.column <= frame.columns and 1 <= mouse.row <= frame.rows):
@@ -376,7 +420,8 @@ def transition_browser(state: BrowserState, event: str | None, snapshot: Snapsho
                                     selected_line_count=frame.detail.selected_line_count,
                                     rendered=frame.detail, session=session,
                                     document_indices=state.detail.selection.records)
-            return replace(state, detail=detail), False
+            moved = _follow_detail(state, detail, catalog) if detail.continuous_detail else replace(state, detail=detail)
+            return moved, False
         return state, False
     if event.startswith("mouse\t"):
         if spec.input_protocol != "keys":
@@ -443,9 +488,8 @@ def transition_browser(state: BrowserState, event: str | None, snapshot: Snapsho
                     current, closed = _modal_key(current, "", remainder, snapshot, catalog)
                 return current, closed
             if offset + 1 < len(text):
-                frame = render_browser(spec, current, snapshot, catalog, columns=frame.columns,
-                                       rows=frame.rows, color=frame.color, session=session)
-                current = _accept_detail_frame(current, frame)
+                current, frame = _prepare_detail_frame(spec, current, snapshot, catalog, session,
+                                                       frame.columns, frame.rows, frame.color)
         return current, False
     if key in {"q", "eof"}:
         return state, True
@@ -539,9 +583,9 @@ def _retain_detail_cursor(state: BrowserState, frame: BrowserFrame, catalog: Cat
            == (cursor.record_index, cursor.line_index)
            for cell in frame.detail.logical_characters):
         return state
-    item = catalog.items[state.selected]
-    section = item.sections[min(state.section, len(item.sections) - 1)]
-    if cursor.record_index not in section.records:
+    records = detail_records(state, catalog)
+    position = bisect_left(records, cursor.record_index)
+    if position == len(records) or records[position] != cursor.record_index:
         return state
     offset = cursor.line_index
     if (cursor.record_index != detail.selected_index
@@ -549,6 +593,26 @@ def _retain_detail_cursor(state: BrowserState, frame: BrowserFrame, catalog: Cat
         offset = max(0, cursor.line_index - frame.detail.body_rows + 1)
     return replace(state, detail=replace(detail, selected_index=cursor.record_index,
                                         record_line_offset=offset))
+
+
+def _prepare_detail_frame(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
+                          catalog: Catalog, session: RenderSession, columns: int,
+                          rows: int, color: bool) -> tuple[BrowserState, BrowserFrame]:
+    frame = render_browser(spec, state, snapshot, catalog, columns=columns,
+                           rows=rows, color=color, session=session)
+    retained = _retain_detail_cursor(state, frame, catalog)
+    if retained is not state:
+        state = retained
+        frame = render_browser(spec, state, snapshot, catalog, columns=columns,
+                               rows=rows, color=color, session=session)
+    accepted = _accept_detail_frame(state, frame)
+    if (accepted.detail.continuous_detail
+            and accepted.detail.focused_record != state.detail.focused_record):
+        accepted = _follow_detail(state, accepted.detail, catalog)
+        frame = render_browser(spec, accepted, snapshot, catalog, columns=columns,
+                               rows=rows, color=color, session=session)
+        accepted = _accept_detail_frame(accepted, frame)
+    return accepted, frame
 
 
 def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
@@ -583,14 +647,8 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
                 detail = clear_selection(detail)
             state = replace(state, detail=replace(detail, reveal_cursor=True))
         geometry = current_geometry
-        frame = render_browser(spec, state, snapshot, catalog, columns=columns, rows=rows,
-                               color=color, session=session)
-        retained = _retain_detail_cursor(state, frame, catalog)
-        if retained is not state:
-            state = retained
-            frame = render_browser(spec, state, snapshot, catalog, columns=columns, rows=rows,
-                                   color=color, session=session)
-        state = _accept_detail_frame(state, frame)
+        state, frame = _prepare_detail_frame(spec, state, snapshot, catalog, session,
+                                             columns, rows, color)
         desired_scroll = selection_autoscroll(state.detail, frame.detail)
         if desired_scroll != autoscroll_active:
             if callable(scroll_notifier):
