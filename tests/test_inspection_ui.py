@@ -78,12 +78,15 @@ class InspectionUiTests(unittest.TestCase):
             unavailable=((2, "Only retained prefix available"),),
         ),))
         spec = ViewerSpec(inspection=inspection, input_protocol="keys")
-        host = self._view((*_search("target", messages=True), Checkpoint("search")),
+        host = self._view((*_search("target", messages=True), Checkpoint("wide"),
+                           (120, 32), Checkpoint("compact")),
                           source=source, spec=spec)
-        status = host.checkpoints["search"].splitlines()[-2]
-        self.assertIn("Search coverage incomplete: 1 target(s)", status)
-        self.assertIn("Only retained prefix available", status)
-        self.assertIn("Key: $.items[0].name", status)
+        for name in ("wide", "compact"):
+            with self.subTest(name=name):
+                status = host.checkpoints[name].splitlines()[-2]
+                self.assertIn("Search coverage incomplete: 1 target(s)", status)
+                self.assertIn("Only retained prefix available", status)
+                self.assertIn("Key: $.items[0].name", status)
 
     def test_footer_path_recovers_after_dismissing_error_during_partial_search(self):
         source = jsonl({"items": [{"name": "target"}, {"name": "target"}]}, {"next": "second"})

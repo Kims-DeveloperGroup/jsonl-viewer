@@ -421,7 +421,8 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
         retained = "Selected item is outside name results; detail retained."
         notice = f"{retained} {notice}".rstrip()
         current_notice = f"{retained} {current_notice or ''}".rstrip()
-    if result.unavailable and not state.detail.copy_notice and not selected:
+    coverage = result.unavailable and not state.detail.copy_notice and not selected
+    if coverage:
         current_notice = f"Search coverage incomplete: {len(result.unavailable)} target(s)"
         notice = f"{current_notice} · {result.unavailable[0][1]}"
     position = _occurrence(state)
@@ -440,8 +441,9 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
     if (state.focus == "detail" and state.panel is None and focused is not None and focused.property
             and not (state.error or detail_error or state.detail.copy_notice or selected)):
         required = " · ".join(piece for piece in (position, current_notice) if piece)
+        preferred = " · ".join(piece for piece in (position, notice) if piece) if coverage else ""
         status = _footer_key_status(status.removesuffix(" · "), focused.property.path, width=width,
-                                    separator=" · ", required=required)
+                                    separator=" · ", required=required, preferred=preferred)
     footer = [_paint(_pad(_fit(status, width), width), state, color, "meta"),
               _paint(_pad(_fit(layout + " · " + keys + " · v layout · p " + state.appearance.title() + " · f filters · / search · ? help · q close", width), width), state, color)]
     return BrowserFrame("\n".join(header + body + footer), detail_frame,

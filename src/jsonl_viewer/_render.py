@@ -413,7 +413,10 @@ def _key_suffix(key: str, width: int) -> str:
     clusters: list[str] = []
     for cluster in _clusters(key[start:]):
         first = cluster[0]
-        if clusters and (unicodedata.category(first).startswith("M") or "\U0001f3fb" <= first <= "\U0001f3ff"):
+        extends_cluster = (unicodedata.category(first).startswith("M")
+                           or "\U0001f3fb" <= first <= "\U0001f3ff")
+        if (clusters and extends_cluster
+                and unicodedata.category(clusters[-1][0]) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}):
             clusters[-1] += cluster
         else:
             clusters.append(cluster)
@@ -456,19 +459,22 @@ def _key_path(path: JSONPath, width: int) -> str:
 
 
 def _footer_key_status(status: str, path: JSONPath | None, *, width: int,
-                       separator: str, required: str = "") -> str:
+                       separator: str, required: str = "", preferred: str = "") -> str:
     status = _neutralize_text(status)
     if not path:
         return _clip_text(status, width)
     label = "Key: "
     required = _neutralize_text(required)
+    preferred = _neutralize_text(preferred)
     prefix = required + separator if required else ""
     available = width - _text_cells(prefix) - len(label)
     if available < 2:
-        return _clip_text(required if required and _text_cells(status) > width else status, width)
+        priority = preferred or required
+        return _clip_text(priority if priority and _text_cells(status) > width else status, width)
     display = label + _key_path(path, available)
-    if status and _text_cells(status) + _text_cells(separator + display) <= width:
-        return status + separator + display
+    for context in (status, preferred):
+        if context and _text_cells(context) + _text_cells(separator + display) <= width:
+            return context + separator + display
     return prefix + display
 
 
