@@ -78,12 +78,37 @@ class InspectionUiTests(unittest.TestCase):
             unavailable=((2, "Only retained prefix available"),),
         ),))
         spec = ViewerSpec(inspection=inspection, input_protocol="keys")
-        host = self._view((*_search("target", messages=True), Checkpoint("search")),
+        host = self._view((*_search("target", messages=True), Checkpoint("wide"),
+                           (120, 32), Checkpoint("compact")),
                           source=source, spec=spec)
-        status = host.checkpoints["search"].splitlines()[-2]
-        self.assertIn("Search coverage incomplete: 1 target(s)", status)
-        self.assertIn("Only retained prefix available", status)
-        self.assertIn("Key: $.items[0].name", status)
+        for name in ("wide", "compact"):
+            with self.subTest(name=name):
+                status = host.checkpoints[name].splitlines()[-2]
+                self.assertIn("Search coverage incomplete: 1 target(s)", status)
+                self.assertIn("Only retained prefix available", status)
+                self.assertIn("Key: $.items[0].name", status)
+
+    def test_footer_path_recovers_after_dismissing_error_during_partial_search(self):
+        source = jsonl({"items": [{"name": "target"}, {"name": "target"}]}, {"next": "second"})
+        inspection = Inspection(scopes=(SearchScope(
+            "partial", "Partial", (Target(1, ("items",)),),
+            unavailable=((2, "Captured content is truncated or is not a complete JSON object."),),
+        ),))
+        spec = ViewerSpec(inspection=inspection, input_protocol="keys")
+        host = self._view((*_search("target", messages=True), Checkpoint("first"),
+                           _text("x"), Checkpoint("error"), _key("escape"), Checkpoint("clear"),
+                           _text("n"), Checkpoint("next")),
+                          source=source, spec=spec, size=(120, 32))
+
+        def status(name):
+            return host.checkpoints[name].splitlines()[-2]
+
+        self.assertNotIn("Key: ", status("error"))
+        for name, ordinal, index in (("first", 1, 0), ("clear", 1, 0), ("next", 2, 1)):
+            with self.subTest(name=name):
+                self.assertIn(f"Occurrence {ordinal}/2", status(name))
+                self.assertIn("Search coverage incomplete: 1 target(s)", status(name))
+                self.assertIn(f"Key: $.items[{index}].name", status(name))
 
     def test_short_detail_pane_keeps_the_plain_cursor_visible(self):
         source = jsonl({"content": list(range(60))})

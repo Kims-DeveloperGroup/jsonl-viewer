@@ -410,7 +410,16 @@ def _key_suffix(key: str, width: int) -> str:
     if remaining <= 0:
         return "…"
     start = max(0, len(key) - 2 * width)
-    clusters = list(_clusters(key[start:]))
+    clusters: list[str] = []
+    for cluster in _clusters(key[start:]):
+        first = cluster[0]
+        extends_cluster = (unicodedata.category(first).startswith("M")
+                           or "\U0001f3fb" <= first <= "\U0001f3ff")
+        if (clusters and extends_cluster
+                and unicodedata.category(clusters[-1][0]) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}):
+            clusters[-1] += cluster
+        else:
+            clusters.append(cluster)
     suffix: list[str] = []
     # A bounded slice can start inside a display cluster.
     for index in range(len(clusters) - 1, int(start > 0) - 1, -1):
@@ -450,19 +459,22 @@ def _key_path(path: JSONPath, width: int) -> str:
 
 
 def _footer_key_status(status: str, path: JSONPath | None, *, width: int,
-                       separator: str, required: str = "") -> str:
+                       separator: str, required: str = "", preferred: str = "") -> str:
     status = _neutralize_text(status)
     if not path:
         return _clip_text(status, width)
     label = "Key: "
     required = _neutralize_text(required)
+    preferred = _neutralize_text(preferred)
     prefix = required + separator if required else ""
     available = width - _text_cells(prefix) - len(label)
     if available < 2:
-        return _clip_text(required if required and _text_cells(status) > width else status, width)
+        priority = preferred or required
+        return _clip_text(priority if priority and _text_cells(status) > width else status, width)
     display = label + _key_path(path, available)
-    if status and _text_cells(status) + _text_cells(separator + display) <= width:
-        return status + separator + display
+    for context in (status, preferred):
+        if context and _text_cells(context) + _text_cells(separator + display) <= width:
+            return context + separator + display
     return prefix + display
 
 
@@ -1289,7 +1301,7 @@ def _footer_lines(
         horizontal = f"x {horizontal_offset} {cues}"
         status = f"{status} • {horizontal}" if state.copy_notice or selected else f"{horizontal} • {status}"
         required.insert(0, horizontal)
-    if selected or state.copy_notice or state.message_is_error:
+    if selected or state.copy_notice or role == "error":
         focused_path = None
     help_text = (
         ("←/→ pan • ? help • q close" if horizontal_offset or max_horizontal_offset else "? help • q close")
