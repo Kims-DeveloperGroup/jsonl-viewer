@@ -445,8 +445,7 @@ def transition_browser(state: BrowserState, event: str | None, snapshot: Snapsho
             if offset + 1 < len(text):
                 frame = render_browser(spec, current, snapshot, catalog, columns=frame.columns,
                                        rows=frame.rows, color=frame.color, session=session)
-                if frame.detail is not None:
-                    current = replace(current, detail=_accept_frame(current.detail, frame.detail))
+                current = _accept_detail_frame(current, frame)
         return current, False
     if key in {"q", "eof"}:
         return state, True
@@ -521,11 +520,19 @@ def transition_browser(state: BrowserState, event: str | None, snapshot: Snapsho
     return _detail_event(state, detail_event, snapshot, catalog, spec, frame, session), False
 
 
+def _accept_detail_frame(state: BrowserState, frame: BrowserFrame) -> BrowserState:
+    """Commit cursor geometry only from a detail pane with display space."""
+    if frame.detail is None or frame.detail.rows == 0 or state.panel:
+        return state
+    return replace(state, detail=_accept_frame(state.detail, frame.detail))
+
+
 def _retain_detail_cursor(state: BrowserState, frame: BrowserFrame, catalog: Catalog) -> BrowserState:
     """Keep an existing logical cursor inside a resized or refocused viewport."""
     detail = state.detail
     cursor = detail.cursor
-    if (frame.detail is None or state.panel or not detail.reveal_cursor or cursor is None
+    if (frame.detail is None or frame.detail.rows == 0 or state.panel
+            or not detail.reveal_cursor or cursor is None
             or detail.reveal_match or detail.focus_container is not None):
         return state
     if any((cell.position.record_index, cell.position.line_index)
@@ -583,8 +590,7 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
             state = retained
             frame = render_browser(spec, state, snapshot, catalog, columns=columns, rows=rows,
                                    color=color, session=session)
-        if frame.detail is not None and not state.panel:
-            state = replace(state, detail=_accept_frame(state.detail, frame.detail))
+        state = _accept_detail_frame(state, frame)
         desired_scroll = selection_autoscroll(state.detail, frame.detail)
         if desired_scroll != autoscroll_active:
             if callable(scroll_notifier):
