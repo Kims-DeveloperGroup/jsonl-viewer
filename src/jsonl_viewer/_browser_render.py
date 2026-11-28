@@ -220,6 +220,13 @@ def _highlight(text: str, query: str, state: BrowserState, color: bool, role: st
     return "".join(result) + "\x1b[0m"
 
 
+def detail_records(state: BrowserState, catalog: Catalog) -> tuple[int, ...]:
+    if state.detail.continuous_detail:
+        assert state.result is not None
+        return state.result.record_indices
+    return catalog.items[state.selected].sections[state.section].records
+
+
 def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
                    catalog: Catalog, *, columns: int, rows: int, color: bool,
                    session: RenderSession) -> BrowserFrame:
@@ -371,7 +378,10 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
                                        min(text_cells(text), right_width - x)))
             tab_text += text
         item_position = result.items.index(state.selected) + 1
-        record_position = item.records.index(state.detail.selected_index) + 1 if state.detail.selected_index in item.records else 1
+        focus_record = state.detail.selected_index
+        if state.detail.continuous_detail and state.detail.cursor is not None:
+            focus_record = state.detail.cursor.record_index
+        record_position = item.records.index(focus_record) + 1 if focus_record in item.records else 1
         detail_rows = [_fit(tab_text, right_width),
                        _fit(f"Item {item_position}/{len(result.items)} · Record {record_position}/{len(item.records)} · " + item.label + " · " + (item.display_id or item.id) + " · a Full annotations", right_width)]
         hits.append(BrowserHit("annotations", 0, len(header) + 1, left_width + 3 if split else 0, right_width))
@@ -379,7 +389,7 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
         if section.records:
             detail_frame = render_frame(spec, state.detail, snapshot=snapshot, diagnostic=None, columns=right_width,
                                         rows=max(1, body_height - detail_top), color=color,
-                                        session=session, visible_indices=section.records, chrome=False)
+                                        session=session, visible_indices=detail_records(state, catalog), chrome=False)
             detail_frame = clip_painted_frame(detail_frame, body_height - detail_top)
             detail_rows.extend(detail_frame.text.splitlines())
         else:

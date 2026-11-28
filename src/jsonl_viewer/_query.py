@@ -41,8 +41,12 @@ def evaluate(
                 break
         if accepted:
             filtered.append(index)
+    def result_records(items: tuple[int, ...]) -> tuple[int, ...]:
+        return tuple(sorted(record for index in items for record in catalog.items[index].records))
+
     if query is None:
-        return QueryResult(tuple(filtered), tuple(filtered), None)
+        items = tuple(filtered)
+        return QueryResult(items, items, None, record_indices=result_records(items))
     if not query or len(query) > 1_024 or not all(c.isprintable() for c in query):
         raise ValueError("Search requires 1–1,024 printable characters.")
     eligible = {record for index in filtered for record in catalog.items[index].records}
@@ -80,4 +84,4 @@ def evaluate(
     matching = {catalog.record_items[hit.record_index] for hit in occurrences}
     result_items = tuple(index for index in filtered if index in matching)
     return QueryResult(tuple(filtered), result_items, search,
-                       len({hit.record_index for hit in occurrences}), unavailable)
+                       len({hit.record_index for hit in occurrences}), unavailable, result_records(result_items))

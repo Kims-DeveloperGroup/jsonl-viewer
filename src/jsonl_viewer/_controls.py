@@ -277,6 +277,7 @@ def _transition(
     rendered: RenderResult | None = None,
     session: RenderSession | None = None,
     document_indices: tuple[int, ...] | None = None,
+    cursor_records: tuple[int, ...] | None = None,
 ) -> tuple[ViewState, bool]:
     """Validate transport before applying context-sensitive viewer behavior."""
 
@@ -312,6 +313,7 @@ def _transition(
             page_size=rendered.body_rows if rendered is not None else page_size,
             selected_line_count=rendered.selected_line_count if rendered is not None else selected_line_count,
             malformed=malformed, rendered=rendered, session=session,
+            cursor_records=cursor_records,
         )
 
     if event is None:
@@ -453,90 +455,92 @@ def _navigation_probe(state: ViewState, rendered: RenderResult,
     return _accept_frame(probe, frame), frame
 
 
-def _row_destination(frame: RenderResult, index: int, row: int,
-                     event: str, preferred: int) -> VisibleCharacter | None:
-    cells = [cell for cell in frame.logical_characters
-             if cell.position.record_index == index and cell.position.line_index == row]
-    if not cells:
-        return None
-    if event == "cursor_left":
-        return cells[-1]
-    if event == "cursor_right":
-        return cells[0]
-    return min(cells, key=lambda cell: (abs(cell.position.column - preferred),
-                                       cell.position.column))
-
-
 def _scroll_anchor(state: ViewState, rendered: RenderResult, index: int,
-                   target: int, backward: bool) -> tuple[int, int]:
+                   target: int, backward: bool, *, previous_record: int,
+                   previous_lines: int = 0) -> tuple[int, int]:
     offset = rendered.record_line_offset
     if backward:
-        return index, min(offset, target)
+        return index, min(offset, target) if index == state.selected_index else target
     target_offset = max(0, target - rendered.body_rows + 1)
     if index == state.selected_index:
         return index, max(offset, target_offset)
 
-    # Keep any earlier record rows that still fit. A separator cannot anchor
-    # the viewport, so use the next projected row if the shift lands on one.
+    # Paint can add a caret row. Count only the projection rows and the
+    # separator between records when deciding how many rows still fit.
     positions = []
     row = 0
     previous = state.selected_index
+    target_row = None
     for line in rendered.body_lines:
         row += int(previous != line.record_index)
         positions.append((row, line))
         previous = line.record_index
-        row += 1
-    for row, line in positions:
         if line.record_index == index:
-            shift = row - line.line_index + target - rendered.body_rows + 1
-            for position, top in positions:
-                if position >= shift:
-                    return top.record_index, top.line_index
+            target_row = row - line.line_index + target
             break
+        if previous_lines and line.record_index == previous_record:
+            target_row = row - line.line_index + previous_lines + 1 + target
+        row += 1
+    if target_row is not None:
+        shift = target_row - rendered.body_rows + 1
+        for position, top in positions:
+            if position >= shift:
+                return top.record_index, top.line_index
+    # A separator cannot anchor the viewport.
     return index, target_offset
 
 
 def _cursor_page(state: ViewState, event: str, current: VisibleCharacter,
                  rendered: RenderResult, snapshot: Snapshot, spec: ViewerSpec,
-                 preferred: int, session: RenderSession | None = None) -> ViewState:
+                 preferred: int, session: RenderSession | None,
+                 cursor_records: tuple[int, ...] | None) -> ViewState:
     backward = event in {"cursor_left", "cursor_up"}
-    index = current.position.record_index
+    previous = index = current.position.record_index
     rows = dict(rendered.navigable_rows).get(index, ())
     line = current.position.line_index
     adjacent = bisect_left(rows, line) - 1 if backward else bisect_right(rows, line)
-    if 0 <= adjacent < len(rows):
-        target = rows[adjacent]
-        selected, offset = _scroll_anchor(state, rendered, index, target, backward)
-        gutter = rendered.gutter_columns
-        column = (session or RenderSession()).navigation_column(
-            spec, snapshot, state, index, target, preferred - gutter, event, rendered.columns)
-        if column is None:
+    session = session or RenderSession()
+    crossing = not 0 <= adjacent < len(rows)
+    wrapped = False
+    previous_lines = 0
+    projection = None
+    if crossing:
+        records = cursor_records if cursor_records is not None else range(len(snapshot.records))
+        neighbor = bisect_left(records, index) - 1 if backward else bisect_right(records, index)
+        wrapped = not 0 <= neighbor < len(records)
+        index = records[neighbor % len(records)]
+        session.bind(spec, snapshot)
+        projection = session.projection(snapshot.records[index], index, spec, state)
+        if not projection.navigable_rows:
             return state
-        position = CursorPosition(index, target, column + gutter)
-        if event in {"cursor_left", "cursor_right"}:
-            preferred = position.column
-        return replace(state, selected_index=selected, record_line_offset=offset,
-                       cursor=position, preferred_column=preferred, gutter_columns=gutter,
-                       focus_container=None, reveal_match=False, reveal_cursor=True,
-                       message=None, message_is_error=False)
+        target = projection.navigable_rows[-1 if backward else 0]
+        if not wrapped and not backward:
+            if previous == state.selected_index:
+                previous_lines = rendered.selected_line_count
+            else:
+                previous_lines = len(session.projection(snapshot.records[previous], previous, spec, state).lines)
+    else:
+        target = rows[adjacent]
 
-    index = (index + (-1 if backward else 1)) % len(snapshot.records)
-    _, initial = _navigation_probe(state, rendered, snapshot, spec, index, 0, session)
-    rows = dict(initial.navigable_rows).get(index, ())
-    if not rows:
+    if wrapped:
+        selected, offset = index, max(0, target - rendered.body_rows + 1) if backward else target
+    else:
+        selected, offset = _scroll_anchor(state, rendered, index, target, backward,
+                                          previous_record=previous, previous_lines=previous_lines)
+    gutter = rendered.gutter_columns
+    column = session.navigation_column(spec, snapshot, state, index, target, preferred - gutter,
+                                       event, rendered.columns, projection=projection)
+    if column is None:
         return state
-    target = rows[-1] if backward else rows[0]
-    offset = max(0, target - rendered.body_rows + 1) if backward else target
-    probe, frame = _navigation_probe(state, rendered, snapshot, spec, index, offset, session)
-    if rendered.gutter_columns and frame.gutter_columns:
-        preferred += frame.gutter_columns - rendered.gutter_columns
-    destination = _row_destination(frame, index, target, event, preferred)
-    if destination is None:
-        return state
+    position = CursorPosition(index, target, column + gutter)
     if event in {"cursor_left", "cursor_right"}:
-        preferred = destination.position.column
-    return replace(probe, cursor=destination.position, preferred_column=preferred, reveal_cursor=True,
-                   message=_record_notice(index, len(snapshot.records)))
+        preferred = position.column
+    return replace(state, selected_index=selected, record_line_offset=offset,
+                   cursor=position, preferred_column=preferred, gutter_columns=gutter,
+                   horizontal_offset=state.horizontal_offset if selected == state.selected_index else 0,
+                   focus_container=None, reveal_match=False, reveal_cursor=True,
+                   message=_record_notice(index, len(snapshot.records)) if crossing else None,
+                   message_is_error=False)
 
 
 def _page_transition(state: ViewState, event: str, rendered: RenderResult,
@@ -581,7 +585,8 @@ def _page_transition(state: ViewState, event: str, rendered: RenderResult,
 
 
 def _cursor_transition(state: ViewState, event: str, rendered: RenderResult | None,
-                       snapshot: Snapshot, spec: ViewerSpec, session: RenderSession | None = None) -> ViewState:
+                       snapshot: Snapshot, spec: ViewerSpec, session: RenderSession | None = None,
+                       cursor_records: tuple[int, ...] | None = None) -> ViewState:
     if rendered is None or not rendered.characters:
         return state
     characters = rendered.logical_characters
@@ -602,14 +607,14 @@ def _cursor_transition(state: ViewState, event: str, rendered: RenderResult | No
         index = characters.index(current)
         index += -1 if event == "cursor_left" else 1
         if not 0 <= index < len(characters):
-            return _cursor_page(state, event, current, rendered, snapshot, spec, preferred, session)
+            return _cursor_page(state, event, current, rendered, snapshot, spec, preferred, session, cursor_records)
         destination = characters[index]
         preferred = destination.position.column
     else:
         index = rows.index(current.screen_row)
         index += -1 if event == "cursor_up" else 1
         if not 0 <= index < len(rows):
-            return _cursor_page(state, event, current, rendered, snapshot, spec, preferred, session)
+            return _cursor_page(state, event, current, rendered, snapshot, spec, preferred, session, cursor_records)
         row = [cell for cell in characters if cell.screen_row == rows[index]]
         destination = min(row, key=lambda cell: (abs(cell.position.column - preferred), cell.position.column))
     return replace(state, cursor=destination.position, preferred_column=preferred,
@@ -679,6 +684,7 @@ def _semantic_transition(
     malformed: bool = False,
     rendered: RenderResult | None = None,
     session: RenderSession | None = None,
+    cursor_records: tuple[int, ...] | None = None,
 ) -> tuple[ViewState, bool]:
     if event == "idle":
         return state, False
@@ -727,7 +733,7 @@ def _semantic_transition(
         return replace(state, prompt=PromptState(kind)), False
 
     if event in {"cursor_left", "cursor_right", "cursor_up", "cursor_down", "toggle_fold"}:
-        return _cursor_transition(state, event, rendered, snapshot, spec, session), False
+        return _cursor_transition(state, event, rendered, snapshot, spec, session, cursor_records), False
     if event in {"page_up", "page_down"}:
         if rendered is not None:
             return _page_transition(state, event, rendered, snapshot, spec, session), False

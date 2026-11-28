@@ -467,6 +467,12 @@ Derived layouts belong to the current view and are discarded when it closes.
 Mode, folding, search, record, and viewport changes refresh the affected data.
 The existing capture and string-preview limits remain unchanged.
 
+### Continuous record scrolling in 0.9.4
+
+The cursor and mouse wheel move across eligible records a row at a time.
+A record boundary keeps neighboring JSON rows visible when they fit.
+Page Up/Down and `b`/Space still move by pages.
+
 ### Incremental cursor scrolling in 0.9.1
 
 At a viewport edge, `h/j/k/l` reveal just enough of the display to reach the

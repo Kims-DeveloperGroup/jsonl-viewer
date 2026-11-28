@@ -134,7 +134,12 @@ class BrowserInputReviewTests(unittest.TestCase):
                 frame = host.checkpoints["back"]
                 frames[event] = frame
                 self.assertIn("record:1", frame)
-                self.assertIn('"source": 1', frame)
+                if event.startswith("mouse\t"):
+                    self.assertRegex(frame, r"R1 L\s*4 │ }")
+                    self.assertIn('"source": 3', frame)
+                    self.assertNotIn('"source": 2', frame)
+                else:
+                    self.assertIn('"source": 1', frame)
                 self.assertNotIn("record:5", frame)
         self.assertEqual(without_caret(frames["text\tb"]), without_caret(frames["key\tpage_up"]))
 

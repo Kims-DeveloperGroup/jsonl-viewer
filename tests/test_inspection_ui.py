@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import replace
 import unittest
 
@@ -94,6 +95,55 @@ class InspectionUiTests(unittest.TestCase):
                 batched = self._view((_text(keys), Checkpoint("finish")), **params)
                 individual = self._view((*(_text(k) for k in keys), Checkpoint("finish")), **params)
                 self.assertEqual(batched.checkpoints["finish"], individual.checkpoints["finish"])
+
+    def test_cursor_edges_keep_overlapping_rows_across_records(self):
+        source = jsonl({"content": [f"previous-{n:02d}" for n in range(36)]},
+                       {"content": [f"current-{n:02d}" for n in range(36)]})
+        group = Group("call", "Call", (1, 2), sections=(
+            Section("request", "Request", (1,)), Section("response", "Response", (2,))))
+        spec = ViewerSpec(inspection=Inspection(groups=(group,)), input_protocol="keys")
+
+        def line_numbers(frame):
+            return {int(number) for number in re.findall(r"L\s*(\d+)\s*│", strip_ansi(frame))}
+
+        for layout in ((), (_text("v"),)):
+            for backward in (_text("k"), _text("h"), "mouse\t64\t110\t8\tpress"):
+                for color in (False, True):
+                    with self.subTest(split=bool(layout), backward=backward, color=color):
+                        host = self._view((*layout, _key("down"), Checkpoint("second"),
+                                           backward, Checkpoint("returned"), _text("k"),
+                                           Checkpoint("one_up")),
+                                          source=source, spec=spec, size=(140, 18), color=color)
+                        second, returned, one_up = (line_numbers(host.checkpoints[name])
+                                                    for name in ("second", "returned", "one_up"))
+                        self.assertIn("Record 2/2", host.checkpoints["second"])
+                        self.assertIn("Record 1/2", host.checkpoints["returned"])
+                        self.assertEqual(returned - second, {min(second) - 1})
+                        self.assertIn(min(second), returned)
+                        self.assertEqual(one_up - returned, {min(returned) - 1})
+
+        for layout in ((), (_text("v"),)):
+            for forward in (_text("j"), _text("l"), "mouse\t65\t110\t8\tpress"):
+                with self.subTest(split=bool(layout), forward=forward):
+                    host = self._view((*layout, _text("j" * 39), Checkpoint("first"),
+                                       forward, Checkpoint("one_down")),
+                                      source=source, spec=spec, size=(140, 18), color=True)
+                    first, one_down = (line_numbers(host.checkpoints[name])
+                                       for name in ("first", "one_down"))
+                    self.assertEqual(one_down - first, {max(first) + 1})
+                    self.assertIn(max(first), one_down)
+
+    def test_continuous_cursor_skips_records_excluded_by_search(self):
+        source = jsonl({"content": ["keep-first"] * 36}, {"content": ["excluded-record"] * 36},
+                       {"content": ["keep-last"] * 36})
+        spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
+        host = self._view((*_search("keep-"), "goto\t3", Checkpoint("third"),
+                           _text("k"), Checkpoint("bridged")),
+                          source=source, spec=spec, size=(120, 20))
+        frame = host.checkpoints["bridged"]
+        self.assertIn("Item 1/2", frame)
+        self.assertIn("keep-last", frame)
+        self.assertNotIn("excluded-record", frame)
 
     def test_detail_scroll_reveals_one_new_row_in_single_and_split(self):
         source = jsonl({"content": [f"ROW-{n:03d}" for n in range(90)]})

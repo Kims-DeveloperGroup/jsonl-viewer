@@ -253,7 +253,9 @@ that local edit; Escape at panel level cancels the entire panel.
 Normal left-button dragging selects JSON body text in detail, in either Single
 or Split. Hold at a body edge to extend the selection through continuous vertical
 or horizontal scrolling; release to copy automatically and show the result in
-the footer. Selection stays within the current section's displayed record order.
+the footer. Selection follows the detail pane's displayed record order. An explicitly
+selected section starts with its own records. Cursor and wheel traversal can
+carry the viewport into adjacent records allowed by the current results.
 Dragging over the list/header does not activate it. Plain clicks and normal
 wheel navigation retain their existing behavior. See [mouse selection and
 navigation](../README.md#mouse-selection-and-navigation-080) for copy spelling,
