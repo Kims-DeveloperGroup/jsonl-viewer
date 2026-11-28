@@ -298,9 +298,10 @@ after the search prefix is the full-text query, including spaces. A separating
 space after `/` or `//` is required before a query in this mode. Textual
 `esc` applies semantic `cancel`. Semantic events are accepted in either protocol:
 
-- `cursor_left` / `cursor_right`: move through JSON characters, wrapping across rows and revealing adjacent pages.
-- `scroll_left` / `scroll_right`: pan the JSON body by half the viewport width; ordinary-line aliases are `left` / `right`.
-- `cursor_up` / `cursor_down`: move across JSON rows and reveal adjacent pages, retaining the preferred display column.
+- `cursor_left` / `cursor_right`: move through JSON characters and wrap across rows.
+- `cursor_up` / `cursor_down`: move across JSON rows, keeping the preferred display column.
+  Both sets of controls scroll the viewport only as far as the next row requires.
+- `scroll_left` / `scroll_right`: pan the JSON body by half the viewport width. Ordinary-line aliases are `left` and `right`.
 - `toggle_fold`: toggle the innermost nonempty container containing the cursor.
 - `up` / `down`: select adjacent source records and reset within-record paging.
 - `page_up` / `page_down`: page within a record, then cross record boundaries.
@@ -367,9 +368,8 @@ styles. String-preview and expansion accounting are independent of scrolling.
 
 Since 0.4.1, right at a row’s end wraps to the next data row’s first
 character; left at its start wraps to the previous row’s last character.
-Since 0.5.3, all four character keys reveal the adjacent page at viewport
-edges. Forward crossing enters its first JSON row; backward crossing enters
-its last JSON row. At record edges, traversal cycles through the immutable
+Since 0.9.1, character cursor moves reveal the next navigable row with
+the smallest viewport shift. At record edges, traversal cycles through the immutable
 snapshot and shows the existing first/last/only-record notices. Moving
 between already visible records leaves the viewport and notices unchanged.
 
@@ -382,9 +382,8 @@ row, revealing its logical first character if that row is horizontally clipped
 out of view.
 Movement skips gutters, indentation, and annotations; resize still clamps
 safely. Horizontal moves set a new preferred display column; vertical moves
-retain it across shorter rows. Navigation uses bounded full-record row
-metadata and a constant number of render probes, never a probe per hidden row.
-Combining characters stay attached to their display cell, and wide characters
+retain it across shorter rows. Within a record, edge scrolling searches the ordered row index and uses
+the cached destination row layout without an intermediate frame. Combining characters stay attached to their display cell, and wide characters
 occupy their full terminal width. Escaped controls remain visible safe text.
 
 Parsed container metadata determines which opening and closing delimiters are

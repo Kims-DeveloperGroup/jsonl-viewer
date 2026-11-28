@@ -467,6 +467,12 @@ Derived layouts belong to the current view and are discarded when it closes.
 Mode, folding, search, record, and viewport changes refresh the affected data.
 The existing capture and string-preview limits remain unchanged.
 
+### Incremental cursor scrolling in 0.9.1
+
+At a viewport edge, `h/j/k/l` reveal just enough of the display to reach the
+adjacent JSON row. A neighboring display row scrolls the viewport one line.
+Page Up/Down and `b`/Space still move by pages.
+
 ### New in 0.5.4
 
 Left/Right arrows pan the JSON body by half its visible width, rounded down
@@ -580,7 +586,7 @@ unchanged.
 
 From 0.4.1, `l` at a row’s end moves to the next JSON row’s first
 character; `h` at its start moves to the previous row’s last character.
-Since 0.5.3, all character keys reveal adjacent pages at viewport edges.
+Since 0.9.1, character cursor keys reveal adjacent rows with minimal viewport scroll.
 Since 0.5.4, horizontal movement reveals clipped characters before wrapping
 at the full projected row's end.
 Gutters, display annotations, caret rows, and record separators are skipped.
