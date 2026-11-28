@@ -261,6 +261,9 @@ def _detail_event(state: BrowserState, event: str, snapshot: Snapshot, catalog: 
                             selected_line_count=frame.detail.selected_line_count,
                             rendered=frame.detail, session=session,
                             document_indices=catalog.items[state.selected].sections[state.section].records)
+    if (detail.selected_index == state.detail.selected_index
+            and action in {"cursor_up", "cursor_down", "cursor_left", "cursor_right"}):
+        return replace(state, detail=detail)
     allowed = (catalog.items[state.selected].records if catalog.items[state.selected].grouped
                and action in {"up", "down", "page_up", "page_down"}
                else tuple(record for index in state.result.items for record in catalog.items[index].records))

@@ -272,6 +272,33 @@ class RenderSession:
             self._checkpoints += layout.checkpoints
         return layout
 
+    def navigation_column(self, spec: ViewerSpec, snapshot: Snapshot, state: ViewState,
+                          index: int, row: int, preferred: int, direction: str) -> int | None:
+        """Find the body column on a single destination row without painting."""
+        self.bind(spec, snapshot)
+        projection = self.projection(snapshot.records[index], index, spec, state)
+        layout = self.layout(index, projection, row)
+        segments = projection.lines[row].segments
+        if direction in {"cursor_left", "cursor_right"}:
+            backward = direction == "cursor_left"
+            indices = range(len(segments) - 1, -1, -1) if backward else range(len(segments))
+            for i in indices:
+                if segments[i].navigable:
+                    part = layout.parts[i]
+                    span = part.nearest(part.cells if backward else 0)
+                    if span is not None:
+                        return layout.starts[i] + span[0]
+            return None
+
+        columns = []
+        for segment, part, start in zip(segments, layout.parts, layout.starts):
+            if segment.navigable:
+                span = part.nearest(preferred - start)
+                if span is not None:
+                    columns.append(start + span[0])
+        return min(columns, key=lambda column: (abs(column - preferred), column), default=None)
+
+
 
 def strip_ansi(value: str) -> str:
     """Return semantic text without renderer-owned SGR sequences."""

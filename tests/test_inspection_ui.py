@@ -47,6 +47,21 @@ class InspectionUiTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(source).digest(), digest)
         return host
 
+    def test_detail_scroll_reveals_one_new_row_in_single_and_split(self):
+        source = jsonl({"content": [f"ROW-{n:03d}" for n in range(90)]})
+        spec = ViewerSpec(inspection=Inspection(), input_protocol="keys")
+        for layout in ((), (_text("v"),)):
+            with self.subTest(layout=layout):
+                moves = tuple(event for i in range(42) for event in
+                              (_text("j"), Checkpoint(str(i))))
+                host = self._view((*layout, *moves), source=source, spec=spec, size=(140, 18))
+                for i in range(30, 41):
+                    before = host.checkpoints[str(i)]
+                    after = host.checkpoints[str(i + 1)]
+                    count = sum(f"ROW-{n:03d}" in after and f"ROW-{n:03d}" not in before
+                                for n in range(90))
+                    self.assertEqual(count, 1)
+
     def test_single_starts_at_first_record_after_an_empty_section_and_reaches_scalar(self):
         source = jsonl({"message": "first-retained"}, {"message": "second-retained"}, "orphan-root")
         spec = ViewerSpec(inspection=Inspection(groups=(Group("bundle", "Bundle", (1, 2),

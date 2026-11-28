@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 import weakref
 
+from jsonl_viewer import _controls
 from jsonl_viewer import ViewerSpec, view_jsonl
 from jsonl_viewer import _cell_layout, _render, engine
 from jsonl_viewer._input import parse_jsonl
@@ -61,6 +62,19 @@ class _Navigation:
 
 
 class NavigationCacheTests(unittest.TestCase):
+    def test_warm_edge_scrolling_uses_only_the_display_render(self):
+        snapshot = parse_jsonl(_source({"content": ["한e\u0301🙂" * 10] * 160}))
+        spec = ViewerSpec("s", "c", "a", input_protocol="keys")
+        view = _Navigation(snapshot, spec, session=_render.RenderSession(), size=(48, 12))
+        view.state = replace(view.state, cursor=view.frame.logical_characters[-1].position)
+        view.render()
+        with mock.patch.object(_controls, "render_frame", wraps=_controls.render_frame) as probes, \
+                mock.patch.object(_render, "_format_record", wraps=_render._format_record) as formats:
+            for offset in range(1, 9):
+                self.assertEqual(view.step("text\tj").record_line_offset, offset)
+        probes.assert_not_called()
+        formats.assert_not_called()
+
     def test_multi_record_viewport_moves_reuse_fitting_projections(self):
         values = [{"content": "abcdefghij" * 20, "tail": index} for index in range(3)]
         snapshot = parse_jsonl(_source(*values))

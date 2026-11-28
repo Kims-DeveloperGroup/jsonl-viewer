@@ -30,6 +30,42 @@ def _body_position(position, gutter_columns):
 
 
 class CursorPageCrossingTests(unittest.TestCase):
+    def test_edges_scroll_one_row_per_key_and_keep_the_cursor_at_the_edge(self):
+        source = _source({"content": ["한e\u0301🙂" * 20] * 40})
+        for color in (True, False):
+            for down, up in (("j", "k"), ("l", "h")):
+                with self.subTest(color=color, down=down):
+                    view = _View(source, size=(42, 10), color=color)
+                    before = view.render()
+                    view.focus(before.logical_characters[-1])
+                    for offset in range(1, 5):
+                        frame = view.step("text\t" + down)
+                        self.assertEqual(frame.record_line_offset, offset)
+                        self.assertEqual(frame.cursor.line_index, offset + frame.body_rows - 1)
+                        if down == "l":
+                            view.focus(frame.logical_characters[-1])
+
+                    view.focus(view.render().logical_characters[0])
+                    for offset in range(3, -1, -1):
+                        frame = view.step("text\t" + up)
+                        self.assertEqual(frame.record_line_offset, offset)
+                        self.assertEqual(frame.cursor.line_index, offset)
+                        if up == "h":
+                            view.focus(frame.logical_characters[0])
+
+    def test_partial_following_record_keeps_earlier_rows_that_still_fit(self):
+        view = _View(_source({"content": [0, 1]}, {"content": list(range(40))}),
+                     size=(48, 13))
+        before = view.render()
+        edge = before.logical_characters[-1]
+        self.assertEqual(edge.position.record_index, 1)
+        view.focus(edge)
+        after = view.step("cursor_down")
+        self.assertEqual(after.record_line_offset, 1)
+        self.assertEqual(view.state.selected_index, 0)
+        self.assertEqual(after.cursor.line_index, edge.position.line_index + 1)
+        self.assertIsNone(view.state.message)
+
     def test_horizontal_full_cycles_visit_each_projected_cell_once(self):
         source = _source({'content': ['界e\u0301', 'abcdef', 1, 2, 3, 4]},
                          {'content': ['終😀', 5, 6, 7, 8, 9]})

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import unicodedata
+from bisect import bisect_left, bisect_right
 from dataclasses import replace
 
 from ._mouse import MouseEvent, hit_test, parse_mouse
-from ._model import FoldIdentity, PromptState, RenderResult, SearchState, Snapshot, TextSelection, ViewMode, ViewState, VisibleCharacter
+from ._model import CursorPosition, FoldIdentity, PromptState, RenderResult, SearchState, Snapshot, TextSelection, ViewMode, ViewState, VisibleCharacter
 from ._render import RenderSession, clip_painted_frame, render_frame, selection_character_count, selection_hit
 from ._selection import clear_selection
 from ._search import SearchLimitError, find_matches
@@ -466,24 +467,65 @@ def _row_destination(frame: RenderResult, index: int, row: int,
                                        cell.position.column))
 
 
+def _scroll_anchor(state: ViewState, rendered: RenderResult, index: int,
+                   target: int, backward: bool) -> tuple[int, int]:
+    offset = rendered.record_line_offset
+    if backward:
+        return index, min(offset, target)
+    target_offset = max(0, target - rendered.body_rows + 1)
+    if index == state.selected_index:
+        return index, max(offset, target_offset)
+
+    # Keep any earlier record rows that still fit. A separator cannot anchor
+    # the viewport, so use the next projected row if the shift lands on one.
+    positions = []
+    row = 0
+    previous = state.selected_index
+    for line in rendered.body_lines:
+        row += int(previous != line.record_index)
+        positions.append((row, line))
+        previous = line.record_index
+        row += 1
+    for row, line in positions:
+        if line.record_index == index:
+            shift = row - line.line_index + target - rendered.body_rows + 1
+            for position, top in positions:
+                if position >= shift:
+                    return top.record_index, top.line_index
+            break
+    return index, target_offset
+
+
 def _cursor_page(state: ViewState, event: str, current: VisibleCharacter,
                  rendered: RenderResult, snapshot: Snapshot, spec: ViewerSpec,
                  preferred: int, session: RenderSession | None = None) -> ViewState:
     backward = event in {"cursor_left", "cursor_up"}
     index = current.position.record_index
     rows = dict(rendered.navigable_rows).get(index, ())
-    adjacent = [row for row in rows if (row < current.position.line_index if backward
-                                      else row > current.position.line_index)]
-    crossing = not adjacent
-    if crossing:
-        index = (index + (-1 if backward else 1)) % len(snapshot.records)
-        _, initial = _navigation_probe(state, rendered, snapshot, spec, index, 0, session)
-        rows = dict(initial.navigable_rows).get(index, ())
-        if not rows:
+    line = current.position.line_index
+    adjacent = bisect_left(rows, line) - 1 if backward else bisect_right(rows, line)
+    if 0 <= adjacent < len(rows):
+        target = rows[adjacent]
+        selected, offset = _scroll_anchor(state, rendered, index, target, backward)
+        gutter = rendered.gutter_columns
+        column = (session or RenderSession()).navigation_column(
+            spec, snapshot, state, index, target, preferred - gutter, event)
+        if column is None:
             return state
-        target = rows[-1] if backward else rows[0]
-    else:
-        target = adjacent[-1] if backward else adjacent[0]
+        position = CursorPosition(index, target, column + gutter)
+        if event in {"cursor_left", "cursor_right"}:
+            preferred = position.column
+        return replace(state, selected_index=selected, record_line_offset=offset,
+                       cursor=position, preferred_column=preferred, gutter_columns=gutter,
+                       focus_container=None, reveal_match=False, reveal_cursor=True,
+                       message=None, message_is_error=False)
+
+    index = (index + (-1 if backward else 1)) % len(snapshot.records)
+    _, initial = _navigation_probe(state, rendered, snapshot, spec, index, 0, session)
+    rows = dict(initial.navigable_rows).get(index, ())
+    if not rows:
+        return state
+    target = rows[-1] if backward else rows[0]
     offset = max(0, target - rendered.body_rows + 1) if backward else target
     probe, frame = _navigation_probe(state, rendered, snapshot, spec, index, offset, session)
     if rendered.gutter_columns and frame.gutter_columns:
@@ -494,7 +536,7 @@ def _cursor_page(state: ViewState, event: str, current: VisibleCharacter,
     if event in {"cursor_left", "cursor_right"}:
         preferred = destination.position.column
     return replace(probe, cursor=destination.position, preferred_column=preferred, reveal_cursor=True,
-                   message=_record_notice(index, len(snapshot.records)) if crossing else None)
+                   message=_record_notice(index, len(snapshot.records)))
 
 
 def _page_transition(state: ViewState, event: str, rendered: RenderResult,
