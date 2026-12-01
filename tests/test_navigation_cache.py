@@ -99,6 +99,52 @@ class NavigationCacheTests(unittest.TestCase):
                     self.assertEqual([frame.characters for frame in actual], [frame.characters for frame in expected])
                     self.assertEqual(view.state, reference.state)
 
+    def test_warm_row_scrolling_reuses_screen_relative_mouse_cells(self):
+        snapshot = parse_jsonl(_source({"content": {
+            f"row_{index:02}": "한글 e\u0301 " * 90 for index in range(70)
+        }}))
+        for color in (False, True):
+            with self.subTest(color=color):
+                view = _Navigation(snapshot, ViewerSpec("s", "c", "a", input_protocol="keys"),
+                                   session=_render.RenderSession(), size=(120, 20), color=color,
+                                   state=ViewState(mode=ViewMode.VERBOSE))
+                view.state = replace(view.state, cursor=view.frame.logical_characters[-1].position)
+                previous = view.render()
+                with (
+                    mock.patch.object(_render, "_character_stream", wraps=_render._character_stream) as stream,
+                    mock.patch.object(_render, "_window_line", wraps=_render._window_line) as windows,
+                ):
+                    after = view.step("text\tj")
+                self.assertLessEqual(stream.call_count, 2)
+                self.assertLessEqual(windows.call_count, 4)
+                shared_line = 6
+                old_row, old_cells = next((row, cells) for row, cells in previous.character_rows
+                                          if cells[0].position.line_index == shared_line)
+                row, cells = next((row, cells) for row, cells in after.character_rows
+                                  if cells[0].position.line_index == shared_line)
+                self.assertNotEqual(row, old_row)
+                self.assertIs(cells, old_cells)
+                target = next(cell for cell in cells if cell.screen_width == 2)
+                mouse = MouseEvent(0, target.screen_column + 2, row + 1, "press")
+                self.assertEqual(hit_test(mouse, after), replace(target, screen_row=row))
+
+    def test_dense_ansi_rows_use_runs_and_preserve_text_and_cursor(self):
+        snapshot = parse_jsonl(_source({"content": {"name": "한e\u0301" * 150}}))
+        spec = ViewerSpec("s", "c", "a", input_protocol="keys")
+        state = ViewState(mode=ViewMode.VERBOSE)
+        ansi = _Navigation(snapshot, spec, session=_render.RenderSession(), size=(120, 20), color=True,
+                           state=state)
+        plain = _Navigation(snapshot, spec, session=_render.RenderSession(), size=(120, 20),
+                            state=state)
+        for _ in range(3):
+            frame = ansi.step("text\tj")
+            expected = plain.step("text\tj")
+        self.assertEqual(frame.cursor, expected.cursor)
+        body_row = next(row for row in frame.text.splitlines() if "한e\u0301" in row)
+        self.assertLess(body_row.count("\x1b["), 24)
+        self.assertIn("한e\u0301" * 8, _render.strip_ansi(body_row))
+        self.assertIn(";7m", frame.text)
+
     def test_dense_candidates_keep_full_mouse_cells_and_exact_blink_frames(self):
         snapshot = parse_jsonl(_source({"content": {
             f"row_{index:02}": "ABCD" * 80 for index in range(70)
@@ -270,6 +316,16 @@ class NavigationCacheTests(unittest.TestCase):
         self.assertEqual(rebound.frame.text, fresh.frame.text)
         self.assertIn("NEW_PRIMARY", rebound.frame.text)
 
+    def test_page_crossing_uses_destination_row_without_materializing_hit_cells(self):
+        snapshot = parse_jsonl(_source({"content": {"name": "one"}}, {"content": {"name": "two"}}))
+        view = _Navigation(snapshot, ViewerSpec("s", "c", "a", input_protocol="keys"),
+                           session=_render.RenderSession(), size=(120, 20))
+        with mock.patch.object(_render.RenderResult, "characters", new_callable=mock.PropertyMock) as cells:
+            cells.side_effect = AssertionError("page navigation expanded every painted cell")
+            after = view.step("key\tpage_down")
+        self.assertEqual(after.cursor.record_index, 1)
+        self.assertEqual(after.cursor, after.focused_cell.position)
+
     def test_record_eviction_and_budget_fallback_preserve_exact_frames(self):
         values = [{"content": {"label": str(index), "rows": list(range(12))}}
                   for index in range(3)]
@@ -312,6 +368,7 @@ class NavigationCacheTests(unittest.TestCase):
                                          state=ViewState(mode=ViewMode.VERBOSE))
                 self.assertEqual(navigation.frame.text, expected)
                 self.assertEqual(bounded.cache_info(), (0, 0, 0, 0, 0))
+                self.assertFalse(bounded._window_rows)
         with mock.patch.object(_render, "_CACHE_CHECKPOINTS", 0):
             bounded = _render.RenderSession()
             navigation = _Navigation(one, spec, session=bounded,

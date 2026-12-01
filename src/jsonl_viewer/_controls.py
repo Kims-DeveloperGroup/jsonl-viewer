@@ -431,7 +431,7 @@ def _record_notice(index: int, count: int) -> str | None:
 def _accept_frame(state: ViewState, frame: RenderResult) -> ViewState:
     delta = frame.gutter_columns - state.gutter_columns if state.gutter_columns else 0
     return replace(state, record_line_offset=frame.record_line_offset,
-                   cursor=frame.cursor if frame.characters else state.cursor,
+                   cursor=frame.cursor if frame.character_rows else state.cursor,
                    preferred_column=state.preferred_column + delta
                    if state.preferred_column is not None else None,
                    gutter_columns=frame.gutter_columns,
@@ -586,9 +586,9 @@ def _page_transition(state: ViewState, event: str, rendered: RenderResult,
         if not cells:
             return state
     target = cells[-1].position.line_index if backward else cells[0].position.line_index
-    visible = [cell for cell in frame.characters if cell.position.record_index == index
-               and cell.position.line_index == target]
-    destination = visible[0] if visible else next(cell for cell in cells if cell.position.line_index == target)
+    visible = next((row[0] for _, row in frame.character_rows
+                    if row[0].position.record_index == index and row[0].position.line_index == target), None)
+    destination = visible or next(cell for cell in cells if cell.position.line_index == target)
     return replace(probe, cursor=destination.position, preferred_column=None,
                    reveal_cursor=not bool(visible),
                    message=_record_notice(index, len(snapshot.records)) if crossing else None)
@@ -597,7 +597,7 @@ def _page_transition(state: ViewState, event: str, rendered: RenderResult,
 def _cursor_transition(state: ViewState, event: str, rendered: RenderResult | None,
                        snapshot: Snapshot, spec: ViewerSpec, session: RenderSession | None = None,
                        cursor_records: tuple[int, ...] | None = None) -> ViewState:
-    if rendered is None or not rendered.characters:
+    if rendered is None or not rendered.character_rows:
         return state
     characters = rendered.logical_characters
     cursor = state.cursor or rendered.cursor
@@ -651,8 +651,8 @@ def _scroll_transition(state: ViewState, event: str, rendered: RenderResult | No
 def _sibling_transition(state: ViewState, event: str, rendered: RenderResult | None) -> ViewState:
     if rendered is None:
         return state
-    cell = next((cell for cell in rendered.characters if cell.position == state.cursor), None)
-    if cell is None:
+    cell = rendered.focused_cell
+    if cell is None or cell.position != state.cursor:
         return state
     owner = next((item for item in rendered.properties if item.identity == cell.property), None)
     root_entry = cell.property is None and cell.container == FoldIdentity(cell.position.record_index, ()) and cell.delimiter is not None

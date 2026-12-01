@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TypeAlias
 
@@ -220,7 +220,7 @@ class RenderResult:
     selected_line_count: int
     record_line_offset: int = 0
     cursor: CursorPosition | None = None
-    characters: tuple[VisibleCharacter, ...] = ()
+    character_rows: tuple[tuple[int, tuple[VisibleCharacter, ...]], ...] = ()
     containers: tuple[ContainerMetadata, ...] = ()
     columns: int = 80
     rows: int = 24
@@ -235,6 +235,14 @@ class RenderResult:
     gutter_columns: int = 0
     body_lines: tuple[BodyLine, ...] = ()
     focused_cell: VisibleCharacter | None = None
+
+    @property
+    def characters(self) -> tuple[VisibleCharacter, ...]:
+        return tuple(replace(cell, screen_row=row) for row, cells in self.character_rows
+                     for cell in cells)
+
+    def characters_at(self, row: int) -> tuple[VisibleCharacter, ...]:
+        return next((cells for screen_row, cells in self.character_rows if screen_row == row), ())
 
 
 @dataclass(frozen=True, slots=True)

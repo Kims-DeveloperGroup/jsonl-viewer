@@ -4,7 +4,7 @@
 
 Source root: `src/`. Package root: `src/jsonl_viewer/`.
 Importable production units indexed: 24.
-Direct internal dependency edges indexed: 67.
+Direct internal dependency edges indexed: 69.
 Directed internal dependency cycles indexed: 0.
 `py.typed` is package data, not an importable unit.
 
@@ -33,7 +33,7 @@ The following compact table records direct edges, including explicit local impor
 | `__main__` | `_standalone` |
 | `_browser` | `_browser_render`, `_catalog`, `_controls`, `_model`, `_mouse`, `_query`, `_render`, `_search`, `_selection`, `contracts` |
 | `_browser_render` | `_catalog`, `_cell_layout`, `_model`, `_render`, `_selection`, `contracts` |
-| `_catalog` | `_json`, `_model`, `inspection` |
+| `_catalog` | `_cell_layout`, `_json`, `_model`, `_render`, `inspection` |
 | `_cell_layout` | None |
 | `_clipboard` | None |
 | `_controls` | `_model`, `_mouse`, `_render`, `_search`, `_selection`, `contracts` |
@@ -116,6 +116,9 @@ facets and cached selector previews. Original typed targets and declared-unavail
 metadata remain separate from eager diagnostics; unsupported automatic facets
 produce notices without preventing ordinary source viewing.
 
+The catalog also binds the group indicator and preferred split list width once
+for each snapshot.
+
 ### `jsonl_viewer._search`
 
 Source: `src/jsonl_viewer/_search.py`. Owns bounded literal occurrence matching.
@@ -162,6 +165,10 @@ prefixes, independent of full-projection LRU eviction. Mode, folds and active se
 occurrence changes clear that metadata; spec/snapshot rebinding also clears it.
 No historical query contexts or extra projection rows are retained there. Search
 brackets are presentation-only; existing bounded projection cues remain copyable.
+
+The render session keeps window slices, row-relative hit cells, painted spans,
+and detail padding for the active viewport. ANSI record rows combine runs with
+the same style.
 
 ### `jsonl_viewer._mouse`
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from ._model import RenderResult, VisibleCharacter
@@ -57,6 +57,6 @@ def hit_test(event: MouseEvent, frame: RenderResult) -> VisibleCharacter | None:
     if not (1 <= event.column <= frame.columns and 1 <= event.row <= frame.rows):
         return None
     column, row = event.column - 1, event.row - 1
-    return next((cell for cell in frame.characters
-                 if cell.screen_row == row
-                 and cell.screen_column <= column < cell.screen_column + cell.screen_width), None)
+    cell = next((cell for cell in frame.characters_at(row)
+                 if cell.screen_column <= column < cell.screen_column + cell.screen_width), None)
+    return replace(cell, screen_row=row) if cell is not None else None

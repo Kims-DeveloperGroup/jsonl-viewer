@@ -641,7 +641,7 @@ class RenderTests(unittest.TestCase):
         colored = ansi.frames[-1]
         self.assertEqual(strip_ansi(colored), without_caret(frame))
         self.assertIn("\x1b[1;36m@\x1b[0m", colored)
-        self.assertIn("\x1b[2;90m*\x1b[0m", colored)
+        self.assertIn("* R2", styled_text(colored, "90"))
         self.assertIn("hit", styled_text(colored, "43"))
         self.assertNotIn("\x1b[1;30;43m@", colored)
 

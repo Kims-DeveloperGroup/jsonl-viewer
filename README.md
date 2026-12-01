@@ -467,6 +467,13 @@ Derived layouts belong to the current view and are discarded when it closes.
 Mode, folding, search, record, and viewport changes refresh the affected data.
 The existing capture and string-preview limits remain unchanged.
 
+### Cursor response in 0.9.7
+
+Repeated navigation reuses the detail viewport's visible character data as
+rows scroll. Adjacent cells with the same style share terminal color codes
+so a held movement key produces less output. The viewer continues to process
+movement keys in order and keeps cursor and mouse positions aligned.
+
 ### Focused key paths in 0.9.5
 
 The detail footer displays the current key path as you move the character

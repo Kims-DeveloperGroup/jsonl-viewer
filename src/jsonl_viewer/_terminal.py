@@ -159,6 +159,7 @@ class _TerminalHost:
         self._terminal_started = False
         self._screen_acquired = False
         self._last_physical_size = (100, 30)
+        self._clipped_rows: dict[tuple[str, int], str] = {}
         self._closed = False
         self._restoring = False
         self._decoder = codecs.getincrementaldecoder(self._input.encoding or "utf-8")(
@@ -336,13 +337,20 @@ class _TerminalHost:
                              for override, observed in zip(_environment_size(), actual)]
             lines = frame.split("\n")[:rows]
             painted: list[str] = []
+            clipped_rows: dict[tuple[str, int], str] = {}
             for row in range(1, actual[1] + 1):
                 painted.append(f"\x1b[{row};1H\x1b[2K")
                 if row <= len(lines):
                     capacity = columns
                     if row == actual[1] and columns == actual[0]:
                         capacity = max(0, capacity - 1)
-                    painted.append(_clip_line(lines[row - 1], capacity))
+                    key = (lines[row - 1], capacity)
+                    clipped = self._clipped_rows.get(key)
+                    if clipped is None:
+                        clipped = _clip_line(*key)
+                    clipped_rows[key] = clipped
+                    painted.append(clipped)
+            self._clipped_rows = clipped_rows
             painted.append("\x1b[H")
             output = "".join(painted)
         else:
@@ -542,6 +550,7 @@ class _TerminalHost:
         if self._closed:
             return
         self._closed = True
+        self._clipped_rows.clear()
         self._decoder.reset()
         self._restore_terminal()
 

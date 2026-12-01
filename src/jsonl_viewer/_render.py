@@ -8,6 +8,7 @@ import unicodedata
 from bisect import bisect_left
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from typing import Iterable
 
 from ._cell_layout import RowLayout, character_cells as _character_cells, clusters as _clusters, text_cells as _text_cells
@@ -149,6 +150,9 @@ class RenderSession:
         self._copy_context: tuple | None = None
         self._copy_totals: dict[int, int] = {}
         self._copy_boundaries: OrderedDict[SelectionPoint, int] = OrderedDict()
+        self._visible_rows: dict[tuple[int, int], _PaintedRow] = {}
+        self._window_rows: dict[tuple[int, int], _WindowRow] = {}
+        self._padded_rows: dict[tuple[str, int], str] = {}
 
     def bind(self, spec: ViewerSpec, snapshot: Snapshot | None) -> None:
         if self._context is None or self._context[0] is not spec or self._context[1] is not snapshot:
@@ -159,7 +163,79 @@ class RenderSession:
             self._copy_context = None
             self._copy_totals.clear()
             self._copy_boundaries.clear()
+            self._visible_rows.clear()
+            self._window_rows.clear()
+            self._padded_rows.clear()
             self._context = (spec, snapshot)
+
+    def window_rows(
+        self, body: Iterable[_RecordLine | str | tuple[str, str]], offset: int, width: int,
+        *, focus_line: tuple[int, int] | None, cursor_line: tuple[int, int] | None,
+        cursor_span: tuple[int, int] | None, prefix_cells: int,
+    ) -> list[_RecordLine | str | tuple[str, str]]:
+        """Reuse unchanged viewport slices while honoring cursor-dependent windows."""
+        current: dict[tuple[int, int], _WindowRow] = {}
+        windowed: list[_RecordLine | str | tuple[str, str]] = []
+        for line in body:
+            if not isinstance(line, _RecordLine):
+                windowed.append(line)
+                continue
+            key = (line.record_index, line.line_index)
+            cue = key != focus_line
+            span = cursor_span if key == cursor_line else None
+            prefix = 0 if cue else prefix_cells
+            window = (offset, width, cue, span, prefix)
+            previous = self._window_rows.get(key)
+            if previous is None or previous.window != window or previous.line != line:
+                clipped = (_focus_prefix_window(line, offset, width, prefix) if prefix
+                           else _window_line(line, offset, width, overflow_cue=cue, focus_span=span))
+                previous = _WindowRow(window, line, clipped)
+            projection = self._records.get(line.record_index)
+            # The slice references the full row only while its layout belongs
+            # to the budgeted projection cache. An evicted row is clipped once.
+            if (projection is not None and line.layout is not None
+                    and projection.layouts.get(line.line_index) is line.layout):
+                current[key] = previous
+            windowed.append(previous.clipped)
+        self._window_rows = current
+        return windowed
+
+    def character_rows(
+        self, body: Iterable[_RecordLine | str | tuple[str, str]], header_rows: int,
+    ) -> tuple[tuple[int, tuple[VisibleCharacter, ...]], ...]:
+        """Keep viewport hit cells relative to their row so scrolling can reuse them."""
+        current = {}
+        rows: list[tuple[int, tuple[VisibleCharacter, ...]]] = []
+        for row, line in enumerate(body, start=header_rows):
+            if isinstance(line, _RecordLine):
+                key = (line.record_index, line.line_index)
+                previous = self._visible_rows.get(key)
+                if (previous is None or previous.gutter_columns != line.gutter_columns
+                        or previous.segments != line.segments):
+                    previous = _PaintedRow(line.segments, line.gutter_columns,
+                                           tuple(_character_stream(line, 0)), _painted_spans(line))
+                current[key] = previous
+                if previous.cells:
+                    rows.append((row, previous.cells))
+        self._visible_rows = current
+        return tuple(rows)
+
+    def painted_spans(self, line: _RecordLine) -> tuple[PaintedSpan, ...]:
+        return self._visible_rows[(line.record_index, line.line_index)].spans
+
+    def pad_detail_rows(self, lines: Iterable[str], width: int) -> list[str]:
+        """Keep width calculations for painted detail rows still in view."""
+        current: dict[tuple[str, int], str] = {}
+        rows: list[str] = []
+        for line in lines:
+            key = (line, width)
+            padded = self._padded_rows.get(key)
+            if padded is None:
+                padded = line + " " * max(0, width - _text_cells(strip_ansi(line)))
+            current[key] = padded
+            rows.append(padded)
+        self._padded_rows = current
+        return rows
 
     def cache_info(self) -> tuple[int, int, int, int, int]:
         """Record slots, UTF-8 bytes, rows, segments and sparse checkpoints."""
@@ -209,6 +285,9 @@ class RenderSession:
 
     def _evict(self, index: int) -> None:
         old = self._records.pop(index)
+        for key in tuple(self._window_rows):
+            if key[0] == index:
+                del self._window_rows[key]
         self._text_bytes -= old.text_bytes
         self._rows -= len(old.lines)
         self._segments -= old.segment_count
@@ -900,6 +979,21 @@ class _RecordLine:
     last_in_record: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _WindowRow:
+    window: tuple[int, int, bool, tuple[int, int] | None, int]
+    line: _RecordLine
+    clipped: _RecordLine
+
+
+@dataclass(frozen=True, slots=True)
+class _PaintedRow:
+    segments: tuple[_Segment, ...]
+    gutter_columns: int
+    cells: tuple[VisibleCharacter, ...]
+    spans: tuple[PaintedSpan, ...]
+
+
 def _build_projection(record: Record, index: int, spec: ViewerSpec, mode: ViewMode,
                       active: Occurrence | None, folds: frozenset[JSONPath], key: tuple) -> _RecordProjection:
     logical, facts = _format_record(record, spec, mode, active, folds)
@@ -1040,10 +1134,6 @@ def _character_stream(line: _RecordLine, screen_row: int) -> Iterable[VisibleCha
             screen_column += width
 
 
-def _visible_characters(line: _RecordLine, screen_row: int) -> tuple[VisibleCharacter, ...]:
-    return tuple(_character_stream(line, screen_row))
-
-
 def _painted_spans(line: _RecordLine) -> tuple[PaintedSpan, ...]:
     """Retain segment-sized painted ranges, including real indentation only."""
     spans: list[PaintedSpan] = []
@@ -1134,34 +1224,56 @@ def _logical_characters(line: _RecordLine, screen_row: int, state: ViewState,
     return tuple(result)
 
 
-def _resolve_cursor(state: ViewState, characters: tuple[VisibleCharacter, ...]) -> CursorPosition | None:
+def _resolve_character(state: ViewState, characters: tuple[VisibleCharacter, ...]) -> VisibleCharacter | None:
     if not characters:
         return None
     if state.focus_property is not None and state.cursor is None:
         anchor = next((cell for cell in characters if cell.property == state.focus_property and cell.key_anchor), None)
         if anchor is not None:
-            return anchor.position
+            return anchor
     if state.focus_container is not None:
         opener = next((cell for cell in characters if cell.container == state.focus_container
                        and cell.delimiter == "open"), None)
         if opener is not None:
-            return opener.position
+            return opener
     if state.reveal_match:
         match = next((cell for cell in characters if cell.search_focus), None)
         if match is not None:
-            return match.position
+            return match
     if state.cursor is None:
-        return characters[0].position
+        return characters[0]
     exact = next((cell for cell in characters if cell.position == state.cursor), None)
     if exact is not None:
-        return exact.position
+        return exact
     same_record = [cell for cell in characters if cell.position.record_index == state.cursor.record_index]
     if not same_record:
-        return characters[0].position
+        return characters[0]
     return min(same_record, key=lambda cell: (
         abs(cell.position.line_index - state.cursor.line_index),
         abs(cell.position.column - state.cursor.column),
-    )).position
+    ))
+
+
+def _focused_character(
+    state: ViewState, rows: tuple[tuple[int, tuple[VisibleCharacter, ...]], ...],
+) -> VisibleCharacter | None:
+    cursor = state.cursor
+    if cursor is not None and state.focus_container is None and not state.reveal_match:
+        for row, cells in rows:
+            position = cells[0].position
+            if (position.record_index, position.line_index) == (cursor.record_index, cursor.line_index):
+                cell = next((cell for cell in cells if cell.position == cursor), None)
+                if cell is not None:
+                    return replace(cell, screen_row=row)
+                break
+    cell = _resolve_character(state, tuple(chain.from_iterable(cells for _, cells in rows)))
+    if cell is None:
+        return None
+    for row, cells in rows:
+        position = cells[0].position
+        if (position.record_index, position.line_index) == (cell.position.record_index, cell.position.line_index):
+            return replace(cell, screen_row=row)
+    raise AssertionError("focused cell must belong to a painted row")
 
 
 def _paint_record_line(
@@ -1171,29 +1283,64 @@ def _paint_record_line(
 ) -> str:
     if not color:
         return _paint(line.segments, color=False)
-    result: list[str] = []
     column = 0
-    cursor_column = (cursor.column if cursor is not None
-                     and cursor.record_index == line.record_index
+    result: list[str] = []
+    current_style = ""
+    cursor_column = (cursor.column if cursor is not None and cursor.record_index == line.record_index
                      and cursor.line_index == line.line_index else None)
+    if not cursor_visible:
+        cursor_column = None
     selected = selected_span(selection, line.record_index, line.line_index, line.body_cells)
+
+    def append(text: str, style: str) -> None:
+        nonlocal current_style
+        if style != current_style:
+            if current_style:
+                result.append("\x1b[0m")
+            result.append(f"\x1b[{style}m")
+            current_style = style
+        result.append(text)
+
     for segment in line.segments:
+        if not segment.text:
+            continue
         if segment.logical_column is not None:
             column = segment.logical_column
-        matching = (segment.delimiter is not None and container is not None
-                    and container.record_index == line.record_index
-                    and container.path == segment.container)
+        matching = (
+            segment.delimiter is not None and container is not None
+            and container.record_index == line.record_index and container.path == segment.container
+        )
         style = _ANSI.get(segment.role, _ANSI["plain"])
-        style += ";1;7" if matching else ""
-        focused_style = style + (";4" if matching else ";7")
-        for cluster in _clusters(segment.text):
-            focused = cursor_visible and segment.navigable and cursor_column == column
-            body_column = column - line.gutter_columns
-            in_selection = (selected is not None and segment.copyable
-                            and selected[0] <= body_column < selected[1])
-            painted_style = _ANSI["selection"] if in_selection else focused_style if focused else style
-            result.append(f"\x1b[{painted_style}m{cluster}\x1b[0m")
-            column += _text_cells(cluster)
+        if matching:
+            style += ";1;7"
+        if cursor_column is None and selected is None:
+            append(segment.text, style)
+            continue
+        end = column + _text_cells(segment.text)
+        has_cursor = (segment.navigable and cursor_column is not None
+                      and column <= cursor_column <= end)
+        if selected is not None and segment.copyable:
+            left, right = (selected[0] + line.gutter_columns, selected[1] + line.gutter_columns)
+        else:
+            left = right = -1
+        if left <= column < right and end < right:
+            append(segment.text, _ANSI["selection"])
+        elif not has_cursor and (end < left or column >= right):
+            append(segment.text, style)
+        else:
+            focused_style = style + (";4" if matching else ";7")
+            for cluster in _clusters(segment.text):
+                if left <= column < right:
+                    painted_style = _ANSI["selection"]
+                elif has_cursor and cursor_column == column:
+                    painted_style = focused_style
+                else:
+                    painted_style = style
+                append(cluster, painted_style)
+                column += _text_cells(cluster)
+        column = end
+    if current_style:
+        result.append("\x1b[0m")
     return "".join(result)
 
 
@@ -1483,8 +1630,8 @@ def render_frame(
     focus_line: tuple[int, int] | None = None
     focus_prefix = False
     first_focus_cells = 0
-    target = _resolve_cursor(state, logical_characters)
-    target_cell = next((cell for cell in logical_characters if cell.position == target), None)
+    target_cell = _resolve_character(state, logical_characters)
+    target = target_cell.position if target_cell is not None else None
     cursor_line: tuple[int, int] | None = None
     cursor_span: tuple[int, int] | None = None
     if target_cell is not None:
@@ -1527,19 +1674,14 @@ def render_frame(
             elif end > horizontal_offset + available:
                 horizontal_offset = max(0, end - available)
             horizontal_offset = min(max_horizontal_offset, horizontal_offset)
-    body = [(_focus_prefix_window(line, horizontal_offset, body_width, first_focus_cells)
-             if focus_prefix and (line.record_index, line.line_index) == focus_line
-             else _window_line(line, horizontal_offset, body_width,
-                               overflow_cue=(line.record_index, line.line_index) != focus_line,
-                               focus_span=cursor_span if (line.record_index, line.line_index) == cursor_line else None))
-            if isinstance(line, _RecordLine) else line for line in body]
-    width_clipped = bool(horizontal_offset or max_horizontal_offset)
-    characters = tuple(
-        cell for row, line in enumerate(body, start=len(header))
-        if isinstance(line, _RecordLine) for cell in _visible_characters(line, row)
+    body = session.window_rows(
+        body, horizontal_offset, body_width, focus_line=focus_line, cursor_line=cursor_line,
+        cursor_span=cursor_span, prefix_cells=first_focus_cells if focus_prefix else 0,
     )
-    cursor = _resolve_cursor(state, characters)
-    focused = next((cell for cell in characters if cell.position == cursor), None)
+    width_clipped = bool(horizontal_offset or max_horizontal_offset)
+    character_rows = session.character_rows(body, len(header))
+    focused = _focused_character(state, character_rows)
+    cursor = focused.position if focused is not None else None
     # Preferred-column semantics are unchanged here. Rebuild only when reveal
     # or clipping relocated the cursor/window after the initial candidates.
     if cursor != state.cursor or horizontal_offset != state.horizontal_offset:
@@ -1550,14 +1692,8 @@ def render_frame(
             for cell in _logical_characters(line, row, navigation_state, body_width)
         )
     if caret_rows and focused is not None:
-        characters = tuple(
-            cell if cell.screen_row <= focused.screen_row else VisibleCharacter(
-                cell.position, cell.screen_row + 1, cell.text, cell.container,
-                cell.delimiter, cell.search_focus, cell.property, cell.key_anchor,
-                cell.screen_column, cell.screen_width,
-            )
-            for cell in characters
-        )
+        character_rows = tuple((row + (row > focused.screen_row), cells)
+                               for row, cells in character_rows)
     footer = []
     if footer_budget:
         footer = _footer_lines(
@@ -1599,14 +1735,14 @@ def render_frame(
     return RenderResult(
         text="\n".join(frame_lines), body_rows=max(1, available_body_rows),
         selected_line_count=selected_line_count, record_line_offset=effective_offset,
-        cursor=cursor, characters=characters, containers=tuple(containers),
+        cursor=cursor, character_rows=character_rows, containers=tuple(containers),
         navigable_rows=tuple(navigable_rows), logical_characters=logical_characters,
         horizontal_offset=horizontal_offset, max_horizontal_offset=max_horizontal_offset, body_width=body_width,
         columns=width, rows=height, color=color, gutter_columns=gutter_columns,
         properties=tuple(properties),
         body_lines=tuple(BodyLine(line.record_index, line.line_index,
                                  row + int(caret_rows and focused is not None and row > focused.screen_row),
-                                 line.body_cells, line.last_in_record, _painted_spans(line))
+                                 line.body_cells, line.last_in_record, session.painted_spans(line))
                          for row, line in enumerate(body, start=len(header))
                          if isinstance(line, _RecordLine)),
         idle_text="\n".join((rendered_header + idle_body + rendered_footer)[:height]),
@@ -1657,7 +1793,7 @@ def clip_painted_frame(frame: RenderResult, rows: int) -> RenderResult:
     return replace(frame, rows=height, text="\n".join(frame.text.splitlines()[:height]),
                    focused_cell=focused if focused is not None and focused.screen_row < height else None,
                    idle_text="\n".join(frame.idle_text.splitlines()[:height]) if frame.idle_text else None,
-                   characters=tuple(cell for cell in frame.characters if cell.screen_row < height),
+                   character_rows=tuple(row for row in frame.character_rows if row[0] < height),
                    body_lines=tuple(line for line in frame.body_lines if line.screen_row < height))
 
 

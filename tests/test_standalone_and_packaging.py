@@ -380,6 +380,26 @@ class StandaloneTests(unittest.TestCase):
         ):
             self.assertFalse(host.color_enabled())
 
+    def test_terminal_reuses_clipping_across_moved_rows_and_respects_new_capacity(self) -> None:
+        output = io.StringIO()
+        host = _TerminalHost(ViewerTerminal(io.StringIO(), output, no_color=True))
+        host._interactive = True
+        wide = "界" * 5
+        with mock.patch.object(host, "_physical_size", side_effect=((8, 4), (8, 4), (6, 4))), \
+                mock.patch.object(_terminal, "_environment_size", return_value=(0, 0)), \
+                mock.patch.object(_terminal, "_clip_line", wraps=_terminal._clip_line) as clip:
+            host.present(f"top\n{wide}")
+            self.assertEqual(clip.call_count, 2)
+            host.present(f"{wide}\ntop")
+            self.assertEqual(clip.call_count, 2)
+            host.present(f"{wide}\ntop")
+            self.assertEqual(clip.call_count, 4)
+        self.assertIn("\x1b[1;1H\x1b[2K" + "界" * 4, output.getvalue())
+        self.assertTrue(output.getvalue().endswith(
+            "\x1b[1;1H\x1b[2K" + "界" * 3 + "\x1b[2;1H\x1b[2Ktop"
+            "\x1b[3;1H\x1b[2K\x1b[4;1H\x1b[2K\x1b[H"
+        ))
+
     def test_raw_host_decodes_physical_events_without_viewer_actions(self) -> None:
         cases = [(char.encode(), "text\t" + char) for char in "/gqjkb nNmh?c개요😀e\u0301"]
         cases += [
@@ -1055,7 +1075,7 @@ class PackagingBoundaryTests(unittest.TestCase):
         metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         project = metadata["project"]
         self.assertEqual(project["name"], "jsonl-viewer")
-        self.assertEqual(project["version"], "0.9.6")
+        self.assertEqual(project["version"], "0.9.7")
         self.assertEqual(project["requires-python"], ">=3.11")
         self.assertEqual(project["dependencies"], [])
         self.assertEqual(project["license"], "MIT")
@@ -1109,7 +1129,7 @@ class PackagingBoundaryTests(unittest.TestCase):
         for module in graph:
             visit(module)
         self.assertEqual(len(modules), 24)
-        self.assertEqual(sum(len(value) for value in graph.values()), 67)
+        self.assertEqual(sum(len(value) for value in graph.values()), 69)
         self.assertEqual(external, set())
         facade = (ROOT / "src/jsonl_viewer/__init__.py").read_text(encoding="utf-8")
         self.assertNotIn("_standalone", facade)
@@ -1118,7 +1138,7 @@ class PackagingBoundaryTests(unittest.TestCase):
         indexed = set(re.findall(r"^### `([^`]+)`$", index, flags=re.MULTILINE))
         self.assertEqual(indexed, set(modules))
         self.assertIn("Importable production units indexed: 24.", index)
-        self.assertIn("Direct internal dependency edges indexed: 67.", index)
+        self.assertIn("Direct internal dependency edges indexed: 69.", index)
         self.assertIn("Directed internal dependency cycles indexed: 0.", index)
         self.assertTrue(
             (
