@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 
+from ._cell_layout import text_cells
 from ._json import Expansion, ExpansionBudget, expand_json_string
 from ._model import JSONPath, JSONValue, Snapshot
+from ._render import _neutralize_text
 from .inspection import (
     Context, DecodeJson, Facet, Group, Inspection, MISSING, MAX_FACETS,
     MAX_OPTIONS, Option, Scalar, Target, scalar_key,
@@ -50,6 +52,8 @@ class Catalog:
     scopes: tuple[BoundScope, ...]
     record_items: tuple[int, ...]
     notices: tuple[str, ...] = ()
+    has_groups: bool = False
+    split_list_width: int = 40
 
 
 def _path_value(value: JSONValue, path: tuple[str | int, ...]) -> Scalar:
@@ -230,4 +234,13 @@ def bind_catalog(snapshot: Snapshot, description: Inspection | None) -> Catalog:
                 root_ids.add((index, target.path))
         scopes.append(BoundScope(scope.id, scope.label, tuple(roots), tuple(unavailable),
                                  scope.targets, tuple(declared_unavailable)))
-    return Catalog(tuple(items), tuple(completed_facets), tuple(scopes), tuple(record_items), notices)
+    label_width = 0
+    for item in items:
+        label_width = max(label_width, text_cells(_neutralize_text(item.label)))
+        if label_width >= 36:
+            break
+    return Catalog(
+        tuple(items), tuple(completed_facets), tuple(scopes), tuple(record_items), notices,
+        has_groups=any(item.grouped for item in items),
+        split_list_width=min(48, max(40, label_width + 12)),
+    )

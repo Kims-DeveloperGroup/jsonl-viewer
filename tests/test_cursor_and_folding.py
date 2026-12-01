@@ -369,7 +369,7 @@ class FoldingTests(unittest.TestCase):
                         self.assertEqual(styled_text(result.text, "7"), pair)
                         self.assertEqual(styled_text(result.text, "4"), pair[0])
                         self.assertNotIn("...", styled_text(result.text, "2"))
-                        self.assertEqual(result.text.count("\x1b[0m.\x1b[0m"), 3)
+                        self.assertEqual(styled_text(result.text, "0").count("..."), 1)
                     result = view.step("cursor_right")
                     self.assertEqual(result.cursor.line_index, opening.line_index)
                     self.assertEqual(result.cursor.column, opening.column + 4)

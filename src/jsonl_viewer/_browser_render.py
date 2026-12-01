@@ -249,7 +249,7 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
     active = [(facet.label, _selection(catalog, state.filters, i))
               for i, facet in enumerate(catalog.facets) if state.filters[i]]
     filters = " | ".join(f"{name}={value}" for name, value in active) or "All"
-    unit = "Groups/records" if any(item.grouped for item in catalog.items) else "Records"
+    unit = "Groups/records" if catalog.has_groups else "Records"
     count = f"{unit}: {len(catalog.items)} total · {len(result.filtered)} filtered"
     if state.query is not None:
         count += f" · {len(result.items)} matched · {result.matching_records} records · {len(result.search.occurrences)} occurrences"
@@ -273,11 +273,7 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
                 hits.append(BrowserHit(kind, 0, row, 0, width))
     body_height = max(1, height - len(header) - 2)
     show_list = split or not show_detail or not result.items
-    preferred_width = 40
-    if split:
-        preferred_width = min(48, max(40, max((text_cells(_neutralize_text(item.label))
-                                              for item in catalog.items), default=0) + 12))
-    left_width = max(32, min(preferred_width, width - 83)) if split else width
+    left_width = max(32, min(catalog.split_list_width, width - 83)) if split else width
     right_width = width - left_width - 3 if split else width
     visible = list_items(state, catalog) if show_list else ()
     item_rows: list[str] = []
@@ -397,9 +393,11 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
             detail_rows.extend(_wrap(section.empty_text, right_width))
     header = [_paint(_pad(line, width), state, color) for line in header]
     body: list[str] = []
+    padded_detail = session.pad_detail_rows(detail_rows[:body_height], right_width)
+    empty_right = " " * right_width
     for index in range(body_height):
         left = item_rows[index] if index < len(item_rows) else _paint(" " * left_width, state, color)
-        right = _paint(_pad(detail_rows[index] if index < len(detail_rows) else "", right_width), state, color)
+        right = _paint(padded_detail[index] if index < len(padded_detail) else empty_right, state, color)
         body.append(_pad(left, left_width) + _paint(" │ ", state, color) + right if split else right if show_detail and result.items else left)
     if split or not show_detail:
         for index in range(body_height):

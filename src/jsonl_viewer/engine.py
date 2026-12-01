@@ -90,7 +90,7 @@ def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
                                              rendered=rendered, session=session)
                     if updated != state:
                         state, rendered, present_needed = updated, None, True
-                elif state.selection is None and state.prompt is None and not state.help_visible and rendered.characters:
+                elif state.selection is None and state.prompt is None and not state.help_visible and rendered.character_rows:
                     cursor_visible = not cursor_visible
                     present_needed = True
                 continue
