@@ -316,6 +316,16 @@ class NavigationCacheTests(unittest.TestCase):
         self.assertEqual(rebound.frame.text, fresh.frame.text)
         self.assertIn("NEW_PRIMARY", rebound.frame.text)
 
+    def test_page_crossing_uses_destination_row_without_materializing_hit_cells(self):
+        snapshot = parse_jsonl(_source({"content": {"name": "one"}}, {"content": {"name": "two"}}))
+        view = _Navigation(snapshot, ViewerSpec("s", "c", "a", input_protocol="keys"),
+                           session=_render.RenderSession(), size=(120, 20))
+        with mock.patch.object(_render.RenderResult, "characters", new_callable=mock.PropertyMock) as cells:
+            cells.side_effect = AssertionError("page navigation expanded every painted cell")
+            after = view.step("key\tpage_down")
+        self.assertEqual(after.cursor.record_index, 1)
+        self.assertEqual(after.cursor, after.focused_cell.position)
+
     def test_record_eviction_and_budget_fallback_preserve_exact_frames(self):
         values = [{"content": {"label": str(index), "rows": list(range(12))}}
                   for index in range(3)]
@@ -358,6 +368,7 @@ class NavigationCacheTests(unittest.TestCase):
                                          state=ViewState(mode=ViewMode.VERBOSE))
                 self.assertEqual(navigation.frame.text, expected)
                 self.assertEqual(bounded.cache_info(), (0, 0, 0, 0, 0))
+                self.assertFalse(bounded._window_rows)
         with mock.patch.object(_render, "_CACHE_CHECKPOINTS", 0):
             bounded = _render.RenderSession()
             navigation = _Navigation(one, spec, session=bounded,

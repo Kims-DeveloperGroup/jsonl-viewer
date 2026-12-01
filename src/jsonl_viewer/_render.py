@@ -190,7 +190,12 @@ class RenderSession:
                 clipped = (_focus_prefix_window(line, offset, width, prefix) if prefix
                            else _window_line(line, offset, width, overflow_cue=cue, focus_span=span))
                 previous = _WindowRow(window, line, clipped)
-            current[key] = previous
+            projection = self._records.get(line.record_index)
+            # The slice references the full row only while its layout belongs
+            # to the budgeted projection cache. An evicted row is clipped once.
+            if (projection is not None and line.layout is not None
+                    and projection.layouts.get(line.line_index) is line.layout):
+                current[key] = previous
             windowed.append(previous.clipped)
         self._window_rows = current
         return windowed
@@ -280,6 +285,9 @@ class RenderSession:
 
     def _evict(self, index: int) -> None:
         old = self._records.pop(index)
+        for key in tuple(self._window_rows):
+            if key[0] == index:
+                del self._window_rows[key]
         self._text_bytes -= old.text_bytes
         self._rows -= len(old.lines)
         self._segments -= old.segment_count

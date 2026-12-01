@@ -586,9 +586,9 @@ def _page_transition(state: ViewState, event: str, rendered: RenderResult,
         if not cells:
             return state
     target = cells[-1].position.line_index if backward else cells[0].position.line_index
-    visible = [cell for cell in frame.characters if cell.position.record_index == index
-               and cell.position.line_index == target]
-    destination = visible[0] if visible else next(cell for cell in cells if cell.position.line_index == target)
+    visible = next((row[0] for _, row in frame.character_rows
+                    if row[0].position.record_index == index and row[0].position.line_index == target), None)
+    destination = visible or next(cell for cell in cells if cell.position.line_index == target)
     return replace(probe, cursor=destination.position, preferred_column=None,
                    reveal_cursor=not bool(visible),
                    message=_record_notice(index, len(snapshot.records)) if crossing else None)
