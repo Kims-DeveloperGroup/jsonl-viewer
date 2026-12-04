@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import replace
 
 from ._catalog import Catalog
@@ -169,10 +170,14 @@ def _information_rows(values: tuple[str, ...], width: int) -> list[str]:
 
 def list_items(state: BrowserState, catalog: Catalog) -> tuple[int, ...]:
     """Name finding narrows presentation, never the materialized body result."""
+    if state.result is None:
+        return ()
     query = state.list_query.casefold()
+    if not query:
+        return state.result.items
     return tuple(index for index in state.result.items
-                 if not query or query in catalog.items[index].label.casefold()
-                 or query in (catalog.items[index].display_id or catalog.items[index].id).casefold()) if state.result else ()
+                 if query in catalog.items[index].label.casefold()
+                 or query in (catalog.items[index].display_id or catalog.items[index].id).casefold())
 
 
 def _sgr(state: BrowserState, role: str) -> str:
@@ -310,19 +315,14 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
             else:
                 item_rows[0] = message_row
         else:
-            position = visible.index(state.selected) if state.selected in visible else 0
+            position = bisect_left(visible, state.selected)
+            if position == len(visible) or visible[position] != state.selected:
+                position = 0
             start = max(0, min(position - capacity + 1, len(visible) - capacity))
-            matching = {hit.record_index for hit in result.search.occurrences} if result.search else set()
-            counts = {index: (str(len(catalog.items[index].records)) if state.query is None else
-                             f"{len(set(catalog.items[index].records).intersection(matching))}/{len(catalog.items[index].records)}")
-                      for index in result.items}
-            count_width = min(max((len(value) for value in counts.values()), default=1), max(1, left_width // 3))
+            count_width = min(result.count_width, max(1, left_width // 3))
             number_width = max(2, len(str(len(catalog.items))))
             name_width = max(1, left_width - number_width - count_width - 7)
-            duplicate_names: dict[str, int] = {}
-            for index in result.items:
-                label = catalog.items[index].label
-                duplicate_names[label] = duplicate_names.get(label, 0) + 1
+            name_query = state.list_query.casefold()
             for item_index in visible[start:start + capacity]:
                 item = catalog.items[item_index]
                 selected = item_index == state.selected
@@ -330,7 +330,7 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
                 kind = "G" if item.grouped else "R"
                 prefix = f"{marker}{kind} {item_index + 1:0{number_width}d} "
                 name = item.label
-                if duplicate_names[name] > 1 or (state.list_query and state.list_query.casefold() in (item.display_id or item.id).casefold()):
+                if name in result.duplicate_names or (name_query and name_query in (item.display_id or item.id).casefold()):
                     id_width = max(1, name_width // 3)
                     id_parts = tuple(clusters(_neutralize_text((item.display_id or item.id))))
                     short_id = ""
@@ -342,7 +342,7 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
                     suffix = " [" + short_id + "]"
                     name = _fit(name, max(0, name_width - text_cells(suffix))) + suffix
                 name = _pad(_fit(name, name_width), name_width)
-                count_value = _fit(counts[item_index], count_width).rjust(count_width)
+                count_value = _fit(result.item_counts[bisect_left(result.items, item_index)], count_width).rjust(count_width)
                 role = "selected" if selected else "list" + str(item_index % 2)
                 row = _paint(prefix, state, color, role)
                 row += _highlight(name, state.list_query, state, color, role)

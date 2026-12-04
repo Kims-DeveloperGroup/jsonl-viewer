@@ -253,6 +253,9 @@ class QueryResult:
     matching_records: int = 0
     unavailable: tuple[tuple[int, str], ...] = ()
     record_indices: tuple[int, ...] = ()
+    item_counts: tuple[str, ...] = ()
+    count_width: int = 1
+    duplicate_names: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

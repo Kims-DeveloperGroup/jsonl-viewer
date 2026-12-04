@@ -34,6 +34,8 @@ _ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h"
 _LEAVE = "\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
 _INVALID_MOUSE = "mouse\tinvalid"
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
+_REPEAT_PAINT_INTERVAL = 0.028
+_MAX_SKIPPED_PAINTS = 6
 
 
 def _environment_size() -> tuple[int, int]:
@@ -160,12 +162,18 @@ class _TerminalHost:
         self._screen_acquired = False
         self._last_physical_size = (100, 30)
         self._clipped_rows: dict[tuple[str, int], str] = {}
+        self._paint_geometry: tuple[int, int, int, int] | None = None
+        self._painted_rows: tuple[str, ...] = ()
+        self._repeat_key: str | None = None
+        self._repeat_deadline = 0.0
+        self._skipped_paints = 0
         self._closed = False
         self._restoring = False
         self._decoder = codecs.getincrementaldecoder(self._input.encoding or "utf-8")(
             errors=self._input.errors or "strict"
         )
         self._pending: deque[str] = deque()
+        self._lookahead_event: str | None = None
         self._pending_csi: tuple[str, int] | None = None
         self._discard_mouse = False
         self._mouse_received = 0
@@ -291,6 +299,9 @@ class _TerminalHost:
             self._saved_signals.clear()
             self._interactive = False
         finally:
+            self._paint_geometry = None
+            self._painted_rows = ()
+            self._clipped_rows.clear()
             self._restoring = False
         if failures:
             self._restoration_failed = True
@@ -331,42 +342,89 @@ class _TerminalHost:
                 and self._output.isatty() and os.environ.get("TERM", "") != "dumb")
 
     def present(self, frame: str) -> None:
-        if self._interactive:
-            actual = self._physical_size()
-            columns, rows = [min(override or observed, observed)
-                             for override, observed in zip(_environment_size(), actual)]
-            lines = frame.split("\n")[:rows]
-            painted: list[str] = []
-            clipped_rows: dict[tuple[str, int], str] = {}
-            for row in range(1, actual[1] + 1):
-                painted.append(f"\x1b[{row};1H\x1b[2K")
-                if row <= len(lines):
-                    capacity = columns
-                    if row == actual[1] and columns == actual[0]:
-                        capacity = max(0, capacity - 1)
-                    key = (lines[row - 1], capacity)
-                    clipped = self._clipped_rows.get(key)
-                    if clipped is None:
-                        clipped = _clip_line(*key)
-                    clipped_rows[key] = clipped
-                    painted.append(clipped)
-            self._clipped_rows = clipped_rows
-            painted.append("\x1b[H")
-            output = "".join(painted)
-        else:
-            output = frame + "\n"
-        self._output.write(output)
-        self._output.flush()
+        self._repeat_key = None
+        if not self._interactive:
+            self._output.write(frame + "\n")
+            self._output.flush()
+            return
+        self._paint(frame, self._geometry(), differential=False)
 
-    def _before_read(self, deadline: float) -> Callable[[], None]:
+    def _geometry(self) -> tuple[int, int, int, int]:
+        width, height = self._physical_size()
+        columns, rows = _environment_size()
+        return width, height, min(columns or width, width), min(rows or height, height)
+
+    def _present_navigation(self, frame: str, key: str) -> None:
+        """Paint buffered repeats in bounded batches, preserving event order."""
+        if not self._interactive:
+            self.present(frame)
+            return
+        geometry = self._geometry()
+        if (geometry == self._paint_geometry and key == self._repeat_key
+                and self._skipped_paints < _MAX_SKIPPED_PAINTS
+                and time.monotonic() < self._repeat_deadline and self._repeat_waiting(key)):
+            self._skipped_paints += 1
+            return
+        self._paint(frame, geometry, differential=True)
+        self._repeat_key = key
+        self._repeat_deadline = time.monotonic() + _REPEAT_PAINT_INTERVAL
+        self._skipped_paints = 0
+
+    def _paint(self, frame: str, geometry: tuple[int, int, int, int], *, differential: bool) -> None:
+        width, height, columns, rows = geometry
+        previous = self._painted_rows if differential and geometry == self._paint_geometry else ()
+        lines = frame.split("\n")[:rows]
+        current: list[str] = []
+        output: list[str] = []
+        clipped_rows: dict[tuple[str, int], str] = {}
+        for index in range(height):
+            clipped = ""
+            if index < len(lines):
+                capacity = columns - int(index == height - 1 and columns == width)
+                key = (lines[index], capacity)
+                clipped = self._clipped_rows.get(key)
+                if clipped is None:
+                    clipped = _clip_line(*key)
+                clipped_rows[key] = clipped
+            current.append(clipped)
+            if not previous or clipped != previous[index]:
+                output.extend((f"\x1b[{index + 1};1H\x1b[2K", clipped))
+        output.append("\x1b[H")
+        payload = "".join(output)
+        # A partial or failed write may have changed the physical screen.
+        self._paint_geometry = None
+        written = self._output.write(payload)
+        self._output.flush()
+        if written is None or written == len(payload):
+            self._paint_geometry = geometry
+            self._painted_rows = tuple(current)
+        self._clipped_rows = clipped_rows
+
+    def _repeat_waiting(self, key: str) -> bool:
+        if self._pending_csi is not None or self._discard_mouse:
+            return False
+        try:
+            character = self._character(None)
+        except _ReadTimeout:
+            return False
+        except EOFError:
+            self._lookahead_event = ""
+            return False
+        except KeyboardInterrupt:
+            self._lookahead_event = "key\tinterrupt"
+            return False
+        self._pending.appendleft(character)
+        return character == key
+
+    def _before_read(self, deadline: float | None) -> Callable[[], None]:
         def wait() -> None:
             assert self._descriptor is not None
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([self._descriptor], [], [], remaining)[0]:
+            remaining = 0.0 if deadline is None else deadline - time.monotonic()
+            if remaining < 0 or not select.select([self._descriptor], [], [], remaining)[0]:
                 raise _ReadTimeout
         return wait
 
-    def _character(self, deadline: float) -> str:
+    def _character(self, deadline: float | None) -> str:
         if self._pending:
             return self._pending.popleft()
         before_read = self._before_read(deadline)
@@ -526,6 +584,9 @@ class _TerminalHost:
         return "line\t" + line
 
     def read_event(self) -> str | None:
+        if self._lookahead_event is not None:
+            event, self._lookahead_event = self._lookahead_event, None
+            return event or None
         try:
             event = self._raw_event() if self._interactive else self._line_event()
             if (self._interactive and event is not None and event.startswith("text\t")

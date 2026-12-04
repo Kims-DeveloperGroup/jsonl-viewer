@@ -629,9 +629,11 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
     notifier = getattr(host, "set_input_mode", None)
     scroll_notifier = getattr(host, "set_autoscroll_active", None)
     copy_to_clipboard = getattr(host, "copy_to_clipboard", None)
+    present_navigation = getattr(host, "_present_navigation", None)
     autoscroll_active = None
     input_mode = None
     geometry: tuple[int, int, bool] | None = None
+    navigation_key = None
     while True:
         desired = "text" if state.panel in {"search", "list_find"} and state.panel_index == 0 else "command"
         if desired != input_mode:
@@ -641,6 +643,8 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
         columns, rows = host.terminal_size()
         color = bool(host.color_enabled())
         current_geometry = (columns, rows, color)
+        if geometry != current_geometry:
+            navigation_key = None
         if geometry is not None and geometry != current_geometry:
             detail = state.detail
             if geometry[:2] != current_geometry[:2] and detail.selection is not None and detail.selection.dragging:
@@ -654,8 +658,17 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
             if callable(scroll_notifier):
                 scroll_notifier(desired_scroll)
             autoscroll_active = desired_scroll
-        host.present(frame.text)
-        state, closed = transition_browser(state, host.read_event(), snapshot, catalog, spec, frame, session)
+        if navigation_key is not None and callable(present_navigation):
+            present_navigation(frame.text, navigation_key)
+        else:
+            host.present(frame.text)
+        event = host.read_event()
+        navigation_key = None
+        if (event in ("text\th", "text\tj", "text\tk", "text\tl")
+                and state.focus == "detail" and state.panel is None
+                and state.detail.selection is None and frame.detail and frame.detail.character_rows):
+            navigation_key = event[-1]
+        state, closed = transition_browser(state, event, snapshot, catalog, spec, frame, session)
         if state.detail.copy_pending and not closed:
             text = selection_text(snapshot, spec, state.detail, session)
             detail = replace(state.detail, copy_pending=False)

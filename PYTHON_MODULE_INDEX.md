@@ -128,7 +128,8 @@ caches, preserving depth, representation and source order without a ranking deco
 ### `jsonl_viewer._query`
 
 Source: `src/jsonl_viewer/_query.py`. Purely computes typed facet OR/AND and scoped
-candidate results. Selected-scope coverage is recomputed; failure never mutates
+candidate results with stable result-list counts and duplicate labels.
+Selected-scope coverage is recomputed; failure never mutates
 committed conditions or substitutes rewritten source.
 
 ## Presentation and interaction

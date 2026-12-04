@@ -20,7 +20,7 @@ from jsonl_viewer.inspection import Facet, Inspection, SearchScope, Target
 from tests.support import FakeHost, without_caret
 from tests.test_input_sources import _MemoryAdapter
 from tests import test_standalone_and_packaging as standalone_tests
-from tests.test_standalone_and_packaging import _TerminalBuffer
+from tests.test_standalone_and_packaging import _FlushControlledBuffer, _TerminalBuffer
 from tests.terminal_screen import TerminalScreen
 
 
@@ -353,6 +353,87 @@ class OwnedTerminalTests(unittest.TestCase):
                                         ({"COLUMNS": "bad", "LINES": ""}, (88, 22))):
                 with self.subTest(overrides=overrides), mock.patch.dict(os.environ, overrides, clear=True):
                     self.assertEqual(host.terminal_size(), expected)
+
+    def test_navigation_paints_changed_rows_and_recovers_after_resize_or_failure(self):
+        output = _FlushControlledBuffer()
+        terminal = ViewerTerminal(_TerminalBuffer(), output)
+        with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
+            host, "_physical_size", return_value=(8, 3),
+        ) as size, host:
+            screen = TerminalScreen(8, 3, archive_ed2=False, eager_wrap=True)
+            host.present("old\n中間\n12345678")
+            screen.feed(output.getvalue())
+            offset = output.tell()
+
+            host._present_navigation("new\n中間", "j")
+            patch = output.getvalue()[offset:]
+            self.assertIn("\x1b[1;1H\x1b[2Knew", patch)
+            self.assertIn("\x1b[3;1H\x1b[2K", patch)
+            self.assertNotIn("\x1b[2;1H", patch)
+            screen.feed(patch)
+            self.assertEqual(tuple(row.rstrip() for row in screen.lines()), ("new", "中間", ""))
+            self.assertEqual(screen.alternate_scrolls, 0)
+
+            output.fail_next_flush = True
+            with self.assertRaisesRegex(RuntimeError, "flush failed"):
+                host._present_navigation("new\n中間", "k")
+            offset = output.tell()
+            host._present_navigation("new\n中間", "j")
+            self.assertIn("\x1b[2;1H\x1b[2K", output.getvalue()[offset:])
+
+            size.return_value = (10, 4)
+            offset = output.tell()
+            host._present_navigation("new\n中間\n\n1234567890", "j")
+            patch = output.getvalue()[offset:]
+            self.assertIn("\x1b[2;1H\x1b[2K", patch)
+            self.assertIn("\x1b[4;1H\x1b[2K123456789\x1b[H", patch)
+
+    def test_navigation_flushes_before_mouse_and_bounds_buffered_repeats(self):
+        output = _TerminalBuffer()
+        queued = iter("jjjjjj\x1b[<0;3;2M界q")
+        terminal = ViewerTerminal(_TerminalBuffer(), output, read_character=lambda _: next(queued))
+        with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
+            _terminal.time, "monotonic", return_value=1,
+        ), mock.patch.object(_terminal, "_MAX_SKIPPED_PAINTS", 2), host:
+            host.present("initial")
+            for position, will_paint in enumerate((True, False, False, True, False, True), 1):
+                self.assertEqual(host.read_event(), "text\tj")
+                offset = output.tell()
+                host._present_navigation(f"step {position}", "j")
+                patch = output.getvalue()[offset:]
+                if will_paint:
+                    self.assertIn(f"step {position}", patch)
+                else:
+                    self.assertEqual(patch, "")
+            self.assertTrue(output.getvalue().endswith("step 6\x1b[H"))
+            self.assertTrue(host.read_event().startswith("mouse\t"))
+            self.assertEqual(host.read_event(), "text\t界")
+            self.assertEqual(host.read_event(), "text\tq")
+
+    def test_navigation_deadline_and_lookahead_preserve_eof(self):
+        output = _TerminalBuffer()
+        queued = iter("jjjj")
+
+        def reader(_):
+            character = next(queued, None)
+            if character is None:
+                raise EOFError
+            return character
+
+        terminal = ViewerTerminal(_TerminalBuffer(), output, read_character=reader)
+        with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
+            _terminal.time, "monotonic", return_value=1,
+        ) as clock, host:
+            host.present("initial")
+            for position in range(1, 5):
+                self.assertEqual(host.read_event(), "text\tj")
+                if position == 3:
+                    clock.return_value = 2
+                host._present_navigation(f"step {position}", "j")
+            self.assertNotIn("step 2", output.getvalue())
+            self.assertIn("step 3", output.getvalue())
+            self.assertTrue(output.getvalue().endswith("step 4\x1b[H"))
+            self.assertIsNone(host.read_event())
 
     def test_acquisition_disables_echo_and_cleanup_restores_exact_modes_in_order(self):
         terminal = ViewerTerminal(_TerminalBuffer(), _TerminalBuffer())
