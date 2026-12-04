@@ -35,7 +35,6 @@ _ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h"
 _LEAVE = "\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
 _INVALID_MOUSE = "mouse\tinvalid"
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
-_TRAILING_PADDING = re.compile(r"( +)((?:\x1b\[0m)*)$")
 _REPEAT_PAINT_INTERVAL = 0.028
 _MAX_SKIPPED_PAINTS = 6
 
@@ -107,12 +106,17 @@ def _prepare_row(line: str, columns: int, *, bottom: bool) -> _TerminalRow:
     cells = _text_cells(visible)
     if cells + extra < columns:
         return _TerminalRow(line)
-    padding = _TRAILING_PADDING.search(line)
-    if padding and len(padding[1]) >= 2 * extra:
+    reset = "\x1b[0m"
+    end = len(line)
+    while line.endswith(reset, 0, end):
+        end -= len(reset)
+    text = line[:end].rstrip(" ")
+    padding = end - len(text)
+    if padding >= 2 * extra:
         # Print enough blanks to keep the text intact at either width, then
         # finish the background with blanks at an absolute column.
-        prefix = line[:padding.start()] + padding[1][extra:]
-        return _TerminalRow(prefix, padding_column=cells - extra + 1, padding=" " * extra + padding[2])
+        prefix = text + " " * (padding - extra)
+        return _TerminalRow(prefix, padding_column=cells - extra + 1, padding=" " * extra + line[end:])
     if bottom:
         return _TerminalRow(_clip_line(line, max(0, columns - 1 - extra)))
     # A double-width glyph can leave one unused cell at a row boundary.
