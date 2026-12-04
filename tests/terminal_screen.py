@@ -15,19 +15,17 @@ _CSI = re.compile(r"\x1b\[([0-9;?]*)([@-~])")
 
 class TerminalScreen:
     def __init__(self, columns: int, rows: int, *, archive_ed2: bool,
-                 eager_wrap: bool = False, ambiguous_wide: bool = False) -> None:
+                 eager_wrap: bool = False) -> None:
         self.columns, self.rows = columns, rows
         self.archive_ed2 = archive_ed2
         self.eager_wrap = eager_wrap
-        self.ambiguous_wide = ambiguous_wide
-        self.autowrap = True
         self.primary = self._blank()
         self.alternate = self._blank()
         self.history = ["prior shell history"]
         self.in_alternate = False
         self.row = self.column = 0
         self.wrap_pending = False
-        self.saved_cursor = (0, 0, False, True)
+        self.saved_cursor = (0, 0, False)
         self.alternate_scrolls = 0
         self.erase_display_count = 0
         self._last_cell: tuple[int, int] | None = None
@@ -82,22 +80,18 @@ class TerminalScreen:
                 row, column = self._last_cell
                 self.buffer[row][column] += character  # type: ignore[operator]
             return
-        east_asian_width = unicodedata.east_asian_width(character)
-        width = 2 if east_asian_width in ("W", "F") or (self.ambiguous_wide and east_asian_width == "A") else 1
+        width = 2 if unicodedata.east_asian_width(character) in ("W", "F") else 1
         if width > self.columns:
             return
         if self.wrap_pending or self.column + width > self.columns:
-            if self.autowrap:
-                self.column = 0
-                self._linefeed()
-            else:
-                self.column = self.columns - width
+            self.column = 0
+            self._linefeed()
         self.buffer[self.row][self.column] = character
         self._last_cell = (self.row, self.column)
         if width == 2:
             self.buffer[self.row][self.column + 1] = None
         next_column = self.column + width
-        self.wrap_pending = self.autowrap and next_column == self.columns
+        self.wrap_pending = next_column == self.columns
         self.column = min(next_column, self.columns - 1)
         if self.wrap_pending and self.eager_wrap:
             self.column = 0
@@ -110,16 +104,14 @@ class TerminalScreen:
             for number in parameters[1:].split(";"):
                 if number == "1049":
                     if final == "h":
-                        self.saved_cursor = (self.row, self.column, self.wrap_pending, self.autowrap)
+                        self.saved_cursor = (self.row, self.column, self.wrap_pending)
                         self.in_alternate = True
                         self.alternate = self._blank()
                         self.row = self.column = 0
                         self.wrap_pending = False
                     else:
                         self.in_alternate = False
-                        self.row, self.column, self.wrap_pending, self.autowrap = self.saved_cursor
-                elif number == "7":
-                    self.autowrap = final == "h"
+                        self.row, self.column, self.wrap_pending = self.saved_cursor
                 elif number not in ("25", "1000", "1002", "1006"):
                     raise AssertionError(f"unsupported terminal mode: {number}")
             return

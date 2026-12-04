@@ -10,6 +10,7 @@ import io
 import os
 import signal
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,8 +26,8 @@ from tests.test_standalone_and_packaging import _FlushControlledBuffer, _Termina
 from tests.terminal_screen import TerminalScreen
 
 
-_ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h\x1b[?7l"
-_LEAVE = "\x1b[?7h\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
+_ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h"
+_LEAVE = "\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
 _SOURCE = b'{"content":"one"}\n{"content":"two"}\n'
 _SPEC = ViewerSpec("s", "c", "a")
 _RECOVERY_SOURCE = '{"content":"한글 한글","level":"error"}\n'.encode()
@@ -423,27 +424,54 @@ class OwnedTerminalTests(unittest.TestCase):
             self.assertEqual(host.read_event(), "text\t界")
             self.assertEqual(host.read_event(), "text\tq")
 
-    def test_navigation_contains_ambiguous_width_and_restores_original_wrap_mode(self):
+    def test_navigation_repairs_rows_after_ambiguous_width_wrap(self):
         output = _TerminalBuffer()
         terminal = ViewerTerminal(_TerminalBuffer(), output)
         with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
             host, "_physical_size", return_value=(8, 4),
-        ):
-            for autowrap in (True, False):
-                screen = TerminalScreen(8, 4, archive_ed2=False, ambiguous_wide=True)
-                screen.autowrap = autowrap
-                sample = _TerminalBuffer()
-                # Each run owns a fresh viewport and restores its caller's mode.
-                with mock.patch.object(host, "_output", sample), host:
-                    host.present("before\nkeep1234\nstatus\nfooter")
-                    host._present_navigation("abcdef·X\nkeep1234\nstatus\nfooter", "l")
-                    screen.feed(sample.getvalue())
-                    self.assertEqual(screen.lines()[1], "keep1234")
-                    self.assertEqual(screen.alternate_scrolls, 0)
-                    self.assertFalse(screen.autowrap)
-                    offset = sample.tell()
-                screen.feed(sample.getvalue()[offset:])
-                self.assertEqual(screen.autowrap, autowrap)
+        ), host:
+            host.present("before\nkeep1234\nstatus\nfooter")
+            screen = TerminalScreen(8, 4, archive_ed2=False)
+            screen.feed(output.getvalue())
+            offset = output.tell()
+            host._present_navigation("abcde·AB\nkeep1234\nstatus\nfooter", "l")
+
+            width = unicodedata.east_asian_width
+            with mock.patch.object(unicodedata, "east_asian_width",
+                                   side_effect=lambda ch: "W" if ch == "·" else width(ch)):
+                screen.feed(output.getvalue()[offset:])
+            self.assertEqual(screen.lines()[:2], ("abcde·A", "keep1234"))
+            self.assertEqual(screen.alternate_scrolls, 0)
+
+    def test_navigation_repaints_whole_screen_when_wrapping_can_scroll(self):
+        output = _TerminalBuffer()
+        terminal = ViewerTerminal(_TerminalBuffer(), output)
+        with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
+            host, "_physical_size", return_value=(8, 3),
+        ), host:
+            host.present("old\nkeep\n····ABC")
+            for frame, key in (("next\nkeep\nfooter", "j"), ("new\nkeep\n····ABC", "k")):
+                offset = output.tell()
+                host._present_navigation(frame, key)
+                self.assertIn("\x1b[2;1H\x1b[2Kkeep", output.getvalue()[offset:])
+
+    def test_navigation_uses_complete_frames_when_resize_tracking_is_unavailable(self):
+        output = _TerminalBuffer()
+        terminal = ViewerTerminal(_TerminalBuffer(), output)
+        original = {signal.SIGTERM: signal.SIG_DFL, signal.SIGHUP: signal.SIG_DFL,
+                    signal.SIGWINCH: signal.SIG_IGN}
+
+        def install(number, handler):
+            original[number] = handler
+
+        with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
+            _terminal.signal, "getsignal", side_effect=original.__getitem__,
+        ), mock.patch.object(_terminal.signal, "signal", side_effect=install), host:
+            host.present("old\nkeep")
+            offset = output.tell()
+            host._present_navigation("new\nkeep", "j")
+            self.assertIn("\x1b[2;1H\x1b[2Kkeep", output.getvalue()[offset:])
+        self.assertEqual(original[signal.SIGWINCH], signal.SIG_IGN)
 
     def test_navigation_repaints_unchanged_rows_after_resize_round_trip(self):
         output = _TerminalBuffer()
