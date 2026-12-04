@@ -14,7 +14,8 @@ import sys
 import threading
 import time
 from types import TracebackType
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
+import unicodedata
 
 from ._cell_layout import clusters as _clusters, text_cells as _text_cells
 from ._clipboard import ClipboardUnavailable, copy_text
@@ -34,6 +35,8 @@ _ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h"
 _LEAVE = "\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
 _INVALID_MOUSE = "mouse\tinvalid"
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
+_REPEAT_PAINT_INTERVAL = 0.028
+_MAX_SKIPPED_PAINTS = 6
 
 
 def _environment_size() -> tuple[int, int]:
@@ -51,10 +54,20 @@ def _clear_rows(rows: int) -> str:
     return "".join(f"\x1b[{row};1H\x1b[2K" for row in range(1, rows + 1))
 
 
-def _clip_line(line: str, columns: int) -> str:
+def _extra_ambiguous_cells(text: str) -> int:
+    return sum(unicodedata.east_asian_width(character) == "A" and not unicodedata.combining(character)
+               for character in text)
+
+
+def _wide_cells(text: str) -> int:
+    return _text_cells(text) + _extra_ambiguous_cells(text)
+
+
+def _clip_line(line: str, columns: int, *, ambiguous_wide: bool = False) -> str:
     """Keep fitting rows untouched; clip only overflow at intact cell clusters."""
+    measure = _wide_cells if ambiguous_wide else _text_cells
     text = _SGR.sub("", line) if "\x1b" in line else line
-    if _text_cells(text) <= columns:
+    if measure(text) <= columns:
         return line
     retained: list[str] = []
     remaining = columns
@@ -67,7 +80,7 @@ def _clip_line(line: str, columns: int) -> str:
             remaining = max(0, remaining - len(value))
             return fits
         for cluster in _clusters(value):
-            cells = _text_cells(cluster)
+            cells = measure(cluster)
             if cells > remaining:
                 return False
             retained.append(cluster)
@@ -82,6 +95,41 @@ def _clip_line(line: str, columns: int) -> str:
         start = match.end()
     append_text(line[start:])
     return "".join(retained) + ("\x1b[0m" if "\x1b" in line else "")
+
+
+class _TerminalRow(NamedTuple):
+    text: str = ""
+    wrapped_rows: int = 0
+    padding_column: int = 0
+    padding: str = ""
+
+
+def _prepare_row(line: str, columns: int, *, bottom: bool) -> _TerminalRow:
+    # Terminals may display East Asian ambiguous characters as two cells.
+    visible = _SGR.sub("", line) if "\x1b" in line else line
+    if visible.isascii():
+        return _TerminalRow(line)
+    extra = _extra_ambiguous_cells(visible)
+    if not extra:
+        return _TerminalRow(line)
+    cells = _text_cells(visible)
+    if cells + extra < columns:
+        return _TerminalRow(line)
+    reset = "\x1b[0m"
+    end = len(line)
+    while line.endswith(reset, 0, end):
+        end -= len(reset)
+    text = line[:end].rstrip(" ")
+    padding = end - len(text)
+    if padding >= 2 * extra:
+        # Print enough blanks to keep the text intact at either width, then
+        # finish the background with blanks at an absolute column.
+        prefix = text + " " * (padding - extra)
+        return _TerminalRow(prefix, padding_column=cells - extra + 1, padding=" " * extra + line[end:])
+    if bottom:
+        return _TerminalRow(_clip_line(line, columns - 1, ambiguous_wide=True))
+    # A double-width glyph can leave one unused cell at a row boundary.
+    return _TerminalRow(line, wrapped_rows=(cells + extra) // max(1, columns - 1))
 
 
 class _ReadTimeout(Exception):
@@ -152,6 +200,9 @@ class _TerminalHost:
         self._saved_attributes: list[Any] | None = None
         self._saved_signals: dict[int, Any] = {}
         self._signal_handler = self._handle_termination
+        self._resize_handler = self._handle_resize
+        self._resize_generation = 0
+        self._tracks_resize = False
         self._termination: _TerminalTermination | None = None
         self._attributes_changed = False
         self._restoration_failed = False
@@ -159,13 +210,19 @@ class _TerminalHost:
         self._terminal_started = False
         self._screen_acquired = False
         self._last_physical_size = (100, 30)
-        self._clipped_rows: dict[tuple[str, int], str] = {}
+        self._clipped_rows: dict[tuple[str, int, int, bool], _TerminalRow] = {}
+        self._paint_geometry: tuple[int, int, int, int, int] | None = None
+        self._painted_rows: tuple[_TerminalRow, ...] = ()
+        self._repeat_key: str | None = None
+        self._repeat_deadline = 0.0
+        self._skipped_paints = 0
         self._closed = False
         self._restoring = False
         self._decoder = codecs.getincrementaldecoder(self._input.encoding or "utf-8")(
             errors=self._input.errors or "strict"
         )
         self._pending: deque[str] = deque()
+        self._lookahead_event: str | None = None
         self._pending_csi: tuple[str, int] | None = None
         self._discard_mouse = False
         self._mouse_received = 0
@@ -223,6 +280,9 @@ class _TerminalHost:
         if not self._restoring:
             raise self._termination
 
+    def _handle_resize(self, _number: int, _frame: object) -> None:
+        self._resize_generation += 1
+
     def _redeliver_termination(self) -> None:
         if self._termination is not None and not self._restoration_failed:
             termination, self._termination = self._termination, None
@@ -241,6 +301,12 @@ class _TerminalHost:
             # Record before installation: signal may arrive as signal() returns.
             self._saved_signals[number] = signal.SIG_DFL
             signal.signal(number, self._signal_handler)
+        resize = getattr(signal, "SIGWINCH", None)
+        if (resize is not None and threading.current_thread() is threading.main_thread()
+                and signal.getsignal(resize) == signal.SIG_DFL):
+            self._saved_signals[resize] = signal.SIG_DFL
+            signal.signal(resize, self._resize_handler)
+            self._tracks_resize = True
 
     def _restore_terminal(self, active_failure: BaseException | None = None) -> None:
         if self._restoring:
@@ -282,7 +348,7 @@ class _TerminalHost:
             for number, handler in reversed(tuple(self._saved_signals.items())):
                 try:
                     current = signal.getsignal(number)
-                    if current == self._signal_handler:
+                    if current in (self._signal_handler, self._resize_handler):
                         signal.signal(number, handler)
                     elif current != handler:
                         raise RuntimeError("viewer-owned signal disposition changed")
@@ -291,6 +357,10 @@ class _TerminalHost:
             self._saved_signals.clear()
             self._interactive = False
         finally:
+            self._paint_geometry = None
+            self._tracks_resize = False
+            self._painted_rows = ()
+            self._clipped_rows.clear()
             self._restoring = False
         if failures:
             self._restoration_failed = True
@@ -331,42 +401,101 @@ class _TerminalHost:
                 and self._output.isatty() and os.environ.get("TERM", "") != "dumb")
 
     def present(self, frame: str) -> None:
-        if self._interactive:
-            actual = self._physical_size()
-            columns, rows = [min(override or observed, observed)
-                             for override, observed in zip(_environment_size(), actual)]
-            lines = frame.split("\n")[:rows]
-            painted: list[str] = []
-            clipped_rows: dict[tuple[str, int], str] = {}
-            for row in range(1, actual[1] + 1):
-                painted.append(f"\x1b[{row};1H\x1b[2K")
-                if row <= len(lines):
-                    capacity = columns
-                    if row == actual[1] and columns == actual[0]:
-                        capacity = max(0, capacity - 1)
-                    key = (lines[row - 1], capacity)
-                    clipped = self._clipped_rows.get(key)
-                    if clipped is None:
-                        clipped = _clip_line(*key)
-                    clipped_rows[key] = clipped
-                    painted.append(clipped)
-            self._clipped_rows = clipped_rows
-            painted.append("\x1b[H")
-            output = "".join(painted)
-        else:
-            output = frame + "\n"
-        self._output.write(output)
-        self._output.flush()
+        self._repeat_key = None
+        if not self._interactive:
+            self._output.write(frame + "\n")
+            self._output.flush()
+            return
+        self._paint(frame, self._geometry(), differential=False)
 
-    def _before_read(self, deadline: float) -> Callable[[], None]:
+    def _geometry(self) -> tuple[int, int, int, int, int]:
+        resize_generation = self._resize_generation
+        width, height = self._physical_size()
+        columns, rows = _environment_size()
+        return width, height, min(columns or width, width), min(rows or height, height), resize_generation
+
+    def _present_navigation(self, frame: str, key: str) -> None:
+        """Paint buffered repeats in bounded batches, preserving event order."""
+        if not self._interactive:
+            self.present(frame)
+            return
+        geometry = self._geometry()
+        if (geometry == self._paint_geometry and key == self._repeat_key
+                and self._skipped_paints < _MAX_SKIPPED_PAINTS
+                and time.monotonic() < self._repeat_deadline and self._repeat_waiting(key)):
+            self._skipped_paints += 1
+            return
+        self._paint(frame, geometry, differential=True)
+        self._repeat_key = key
+        self._repeat_deadline = time.monotonic() + _REPEAT_PAINT_INTERVAL
+        self._skipped_paints = 0
+
+    def _paint(self, frame: str, geometry: tuple[int, int, int, int, int], *, differential: bool) -> None:
+        width, height, columns, rows, _ = geometry
+        lines = frame.split("\n")[:rows]
+        current: list[_TerminalRow] = []
+        clipped_rows: dict[tuple[str, int, int, bool], _TerminalRow] = {}
+        for index, line in enumerate(lines):
+            bottom = index == height - 1
+            capacity = columns - int(bottom and columns == width)
+            key = (line, capacity, width, bottom)
+            row = self._clipped_rows.get(key)
+            if row is None:
+                clipped = _clip_line(line, capacity)
+                row = _prepare_row(clipped, width, bottom=bottom)
+            clipped_rows[key] = row
+            current.append(row)
+        current.extend([_TerminalRow()] * (height - len(current)))
+
+        # Wrapping past the final row can scroll the entire viewport.
+        can_scroll = any(index + row.wrapped_rows >= height for index, row in enumerate(current))
+        previous = self._painted_rows
+        if not differential or not self._tracks_resize or geometry != self._paint_geometry or can_scroll:
+            previous = ()
+        output: list[str] = []
+        repair_rows = 0
+        for number, row in enumerate(current, 1):
+            if not previous or row != previous[number - 1] or repair_rows:
+                output.extend((f"\x1b[{number};1H\x1b[2K", row.text))
+                if row.padding_column:
+                    output.extend((f"\x1b[{number};{row.padding_column}H", row.padding))
+                repair_rows = max(repair_rows - 1, row.wrapped_rows)
+        output.append("\x1b[H")
+        payload = "".join(output)
+        # A partial or failed write may have changed the physical screen.
+        self._paint_geometry = None
+        written = self._output.write(payload)
+        self._output.flush()
+        if written is None or written == len(payload):
+            self._paint_geometry = geometry
+            self._painted_rows = () if can_scroll else tuple(current)
+        self._clipped_rows = clipped_rows
+
+    def _repeat_waiting(self, key: str) -> bool:
+        if self._pending_csi is not None or self._discard_mouse:
+            return False
+        try:
+            character = self._character(None)
+        except _ReadTimeout:
+            return False
+        except EOFError:
+            self._lookahead_event = ""
+            return False
+        except KeyboardInterrupt:
+            self._lookahead_event = "key\tinterrupt"
+            return False
+        self._pending.appendleft(character)
+        return character == key
+
+    def _before_read(self, deadline: float | None) -> Callable[[], None]:
         def wait() -> None:
             assert self._descriptor is not None
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([self._descriptor], [], [], remaining)[0]:
+            remaining = 0.0 if deadline is None else deadline - time.monotonic()
+            if remaining < 0 or not select.select([self._descriptor], [], [], remaining)[0]:
                 raise _ReadTimeout
         return wait
 
-    def _character(self, deadline: float) -> str:
+    def _character(self, deadline: float | None) -> str:
         if self._pending:
             return self._pending.popleft()
         before_read = self._before_read(deadline)
@@ -526,6 +655,9 @@ class _TerminalHost:
         return "line\t" + line
 
     def read_event(self) -> str | None:
+        if self._lookahead_event is not None:
+            event, self._lookahead_event = self._lookahead_event, None
+            return event or None
         try:
             event = self._raw_event() if self._interactive else self._line_event()
             if (self._interactive and event is not None and event.startswith("text\t")
@@ -560,4 +692,4 @@ def view_owned(source: bytes, spec: ViewerSpec, terminal: ViewerTerminal | None,
     if terminal is None:
         terminal = ViewerTerminal(sys.stdin, sys.stdout)
     with _TerminalHost(terminal, transient_only=transient_only) as host:
-        view_jsonl(source, replace(spec, input_protocol="keys"), host)
+        view_jsonl(source, replace(spec, input_protocol="keys"), host, owned_navigation=True)

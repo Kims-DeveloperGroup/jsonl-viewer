@@ -254,3 +254,10 @@ class ViewerHost(Protocol):
         """Restore the host's surrounding transient view after viewer close."""
 
         ...
+
+
+class _NavigationHost(ViewerHost, Protocol):
+    """Private capability supplied only by the viewer's terminal owner."""
+
+    def _present_navigation(self, frame: str, key: str) -> None:
+        ...

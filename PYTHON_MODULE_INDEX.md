@@ -74,6 +74,7 @@ Source: `src/jsonl_viewer/contracts.py`. Owns ViewerSpec, ViewerTerminal and the
 five-method ViewerHost protocol, optional input-mode, clipboard-acknowledgement
 and autoscroll notifications, and legacy header-to-Context conversion. Streams
 remain caller-owned; existing public constructors and required methods are unchanged.
+The private owned-terminal navigation capability remains separate from the public host contract.
 
 ### `jsonl_viewer.inspection`
 
@@ -128,7 +129,8 @@ caches, preserving depth, representation and source order without a ranking deco
 ### `jsonl_viewer._query`
 
 Source: `src/jsonl_viewer/_query.py`. Purely computes typed facet OR/AND and scoped
-candidate results. Selected-scope coverage is recomputed; failure never mutates
+candidate results with stable result-list counts and duplicate labels.
+Selected-scope coverage is recomputed; failure never mutates
 committed conditions or substitutes rewritten source.
 
 ## Presentation and interaction
@@ -229,7 +231,9 @@ imports do not authenticate, launch helpers or alter terminal/input-source state
 ### `jsonl_viewer._terminal`
 
 Source: `src/jsonl_viewer/_terminal.py`. Owns explicit terminal acquisition, bounded
-physical decoding, event-triggered command-source recovery, presentation and visible cleanup. Button-event mouse tracking
+physical decoding, event-triggered command-source recovery, presentation and visible cleanup. A scoped
+`SIGWINCH` handler invalidates physical row snapshots. When a custom signal
+disposition prevents tracking, the owner uses complete paints. Button-event mouse tracking
 reports drag motion; optional edge polling uses 50 ms while ordinary idle remains
 500 ms and escape decoding retains its separate deadline. Caller streams stay open.
 

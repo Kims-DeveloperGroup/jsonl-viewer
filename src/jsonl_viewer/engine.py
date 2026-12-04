@@ -1,14 +1,16 @@
 """Coordinate one source-faithful transient view through an injected host."""
 from __future__ import annotations
 from dataclasses import replace
-from .contracts import ViewerHost, ViewerSpec
+from typing import cast
+from .contracts import ViewerHost, ViewerSpec, _NavigationHost
 from ._input import InputFailure, parse_jsonl
 from ._model import Snapshot, ViewState
 from ._render import RenderSession, render_frame, render_loading, selection_text
 from ._controls import _accept_frame, _transition, selection_autoscroll
 from ._selection import clear_selection
 
-def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
+def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost, *,
+               owned_navigation: bool = False) -> None:
     """View one immutable JSONL byte snapshot through an injected host.
 
     All navigation, mode, search, help, and message state is local to this call.
@@ -48,7 +50,7 @@ def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
 
         if spec.inspection_enabled:
             from ._browser import view_browser
-            view_browser(snapshot, spec, host, diagnostic)
+            view_browser(snapshot, spec, host, diagnostic, owned_navigation=owned_navigation)
             return
         state = ViewState()
         session = RenderSession()
@@ -56,6 +58,7 @@ def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
         geometry = None
         cursor_visible = True
         present_needed = True
+        navigation_key = None
         while not closed:
             desired_mode = ("text" if state.prompt is not None
                             and state.prompt.kind == "search_query" else "command")
@@ -64,6 +67,8 @@ def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
                     mode_notifier(desired_mode)
                 input_mode = desired_mode
             current_geometry = (*host.terminal_size(), bool(host.color_enabled()))
+            if current_geometry != geometry:
+                navigation_key = None
             if rendered is None or current_geometry != geometry:
                 if geometry is not None and current_geometry != geometry and state.selection is not None and state.selection.dragging:
                     state = clear_selection(state)
@@ -79,7 +84,11 @@ def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
                     autoscroll_notifier(desired_scroll)
                 autoscroll_active = desired_scroll
             if present_needed:
-                host.present(rendered.text if cursor_visible else (rendered.idle_text or rendered.text))
+                if navigation_key is not None and owned_navigation:
+                    cast(_NavigationHost, host)._present_navigation(rendered.text, navigation_key)
+                else:
+                    host.present(rendered.text if cursor_visible else (rendered.idle_text or rendered.text))
+            navigation_key = None
             event = host.read_event()
             if event == "idle":
                 present_needed = False
@@ -102,6 +111,10 @@ def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
                 selected_line_count=rendered.selected_line_count,
                 malformed=diagnostic is not None, rendered=rendered, session=session,
             )
+            if (event in ("text\th", "text\tj", "text\tk", "text\tl")
+                    and previous.prompt is None and not previous.help_visible
+                    and previous.selection is None and rendered.character_rows):
+                navigation_key = event[-1]
             if state.copy_pending and not closed:
                 text = selection_text(snapshot, spec, state, session)
                 state = replace(state, copy_pending=False)

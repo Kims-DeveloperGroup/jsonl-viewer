@@ -467,6 +467,16 @@ Derived layouts belong to the current view and are discarded when it closes.
 Mode, folding, search, record, and viewport changes refresh the affected data.
 The existing capture and string-preview limits remain unchanged.
 
+### Cursor response in 0.9.8
+
+In an owned terminal, `h`/`j`/`k`/`l` navigation limits output to changed
+rows when the viewport can be updated safely. When the same key is already
+buffered, the viewer can combine intermediate paints while applying every
+movement in order. It paints the latest state before handling a different
+input. Split view reuses the
+current query's list counts and duplicate names during cursor movement.
+Borrowed hosts continue to receive complete frames.
+
 ### Cursor response in 0.9.7
 
 Repeated navigation reuses the detail viewport's visible character data as

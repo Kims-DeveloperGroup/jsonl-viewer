@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from dataclasses import replace
+from typing import cast
 
 from ._browser_render import detail_records, list_items, render_browser
 from ._catalog import Catalog, bind_catalog
@@ -14,7 +15,7 @@ from ._query import evaluate
 from ._render import RenderSession, render_frame, selection_text
 from ._selection import clear_selection
 from ._search import SearchLimitError
-from .contracts import ViewerHost, ViewerSpec
+from .contracts import ViewerHost, ViewerSpec, _NavigationHost
 
 
 def _remember(state: BrowserState) -> tuple[tuple[int, int, ViewState], ...]:
@@ -616,7 +617,8 @@ def _prepare_detail_frame(spec: ViewerSpec, state: BrowserState, snapshot: Snaps
 
 
 def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
-                 diagnostic: InputDiagnostic | None = None) -> None:
+                 diagnostic: InputDiagnostic | None = None, *,
+                 owned_navigation: bool = False) -> None:
     """Run without acquiring or closing the caller-owned host."""
     catalog = bind_catalog(snapshot, None if diagnostic is not None else spec.inspection)
     filters = tuple(frozenset() for _ in catalog.facets)
@@ -632,6 +634,7 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
     autoscroll_active = None
     input_mode = None
     geometry: tuple[int, int, bool] | None = None
+    navigation_key = None
     while True:
         desired = "text" if state.panel in {"search", "list_find"} and state.panel_index == 0 else "command"
         if desired != input_mode:
@@ -641,6 +644,8 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
         columns, rows = host.terminal_size()
         color = bool(host.color_enabled())
         current_geometry = (columns, rows, color)
+        if geometry != current_geometry:
+            navigation_key = None
         if geometry is not None and geometry != current_geometry:
             detail = state.detail
             if geometry[:2] != current_geometry[:2] and detail.selection is not None and detail.selection.dragging:
@@ -654,8 +659,17 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
             if callable(scroll_notifier):
                 scroll_notifier(desired_scroll)
             autoscroll_active = desired_scroll
-        host.present(frame.text)
-        state, closed = transition_browser(state, host.read_event(), snapshot, catalog, spec, frame, session)
+        if navigation_key is not None and owned_navigation:
+            cast(_NavigationHost, host)._present_navigation(frame.text, navigation_key)
+        else:
+            host.present(frame.text)
+        event = host.read_event()
+        navigation_key = None
+        if (event in ("text\th", "text\tj", "text\tk", "text\tl")
+                and state.focus == "detail" and state.panel is None
+                and state.detail.selection is None and frame.detail and frame.detail.character_rows):
+            navigation_key = event[-1]
+        state, closed = transition_browser(state, event, snapshot, catalog, spec, frame, session)
         if state.detail.copy_pending and not closed:
             text = selection_text(snapshot, spec, state.detail, session)
             detail = replace(state.detail, copy_pending=False)

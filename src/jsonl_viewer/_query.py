@@ -41,12 +41,10 @@ def evaluate(
                 break
         if accepted:
             filtered.append(index)
-    def result_records(items: tuple[int, ...]) -> tuple[int, ...]:
-        return tuple(sorted(record for index in items for record in catalog.items[index].records))
-
     if query is None:
         items = tuple(filtered)
-        return QueryResult(items, items, None, record_indices=result_records(items))
+        return _make_result(catalog, items, items, None, set())
+
     if not query or len(query) > 1_024 or not all(c.isprintable() for c in query):
         raise ValueError("Search requires 1–1,024 printable characters.")
     eligible = {record for index in filtered for record in catalog.items[index].records}
@@ -81,7 +79,39 @@ def evaluate(
         declared = tuple(row for row in scope.declared_unavailable if row[0] in eligible)
         unavailable = tuple(dict.fromkeys(declared + current_unavailable))
     search = SearchState(query, tuple(occurrences), 0 if occurrences else None)
-    matching = {catalog.record_items[hit.record_index] for hit in occurrences}
-    result_items = tuple(index for index in filtered if index in matching)
-    return QueryResult(tuple(filtered), result_items, search,
-                       len({hit.record_index for hit in occurrences}), unavailable, result_records(result_items))
+    matching_records = {hit.record_index for hit in occurrences}
+    matching_items = {catalog.record_items[index] for index in matching_records}
+    items = tuple(index for index in filtered if index in matching_items)
+    return _make_result(catalog, tuple(filtered), items, search, matching_records, unavailable)
+
+
+def _make_result(
+    catalog: Catalog,
+    filtered: tuple[int, ...],
+    items: tuple[int, ...],
+    search: SearchState | None,
+    matching_records: set[int],
+    unavailable: tuple[tuple[int, str], ...] = (),
+) -> QueryResult:
+    counts: list[str] = []
+    names: set[str] = set()
+    duplicates: set[str] = set()
+
+    for index in items:
+        item = catalog.items[index]
+        total = len(item.records)
+        if search is None:
+            counts.append(str(total))
+        else:
+            counts.append(f"{len(matching_records.intersection(item.records))}/{total}")
+        if item.label in names:
+            duplicates.add(item.label)
+        names.add(item.label)
+
+    return QueryResult(
+        filtered, items, search, len(matching_records), unavailable,
+        record_indices=tuple(sorted(record for index in items for record in catalog.items[index].records)),
+        item_counts=tuple(counts),
+        count_width=max(map(len, counts), default=1),
+        duplicate_names=frozenset(duplicates),
+    )
