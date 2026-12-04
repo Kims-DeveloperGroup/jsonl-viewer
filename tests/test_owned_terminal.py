@@ -471,6 +471,15 @@ class OwnedTerminalTests(unittest.TestCase):
                 self.assertNotIn("\x1b[24;1H", frames[3])
                 self.assertNotIn("\x1b[1;1H", frames[3])
 
+    def test_bottom_row_keeps_help_text_that_fits_the_wider_width(self):
+        output = _TerminalBuffer()
+        terminal = ViewerTerminal(_TerminalBuffer(), output, read_character=lambda _: "q")
+        with _acquired(terminal), mock.patch.object(
+            _terminal._TerminalHost, "_physical_size", return_value=(131, 24),
+        ):
+            view_jsonl(b'{"a":1}\n', ViewerSpec(title="Sample"), terminal=terminal)
+        self.assertIn(" · / search", output.getvalue())
+
     def test_safe_padding_preserves_ambiguous_width_rows_and_partial_navigation(self):
         output = _TerminalBuffer()
         terminal = ViewerTerminal(_TerminalBuffer(), output)

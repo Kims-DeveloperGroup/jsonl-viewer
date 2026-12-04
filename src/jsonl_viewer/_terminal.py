@@ -54,10 +54,20 @@ def _clear_rows(rows: int) -> str:
     return "".join(f"\x1b[{row};1H\x1b[2K" for row in range(1, rows + 1))
 
 
-def _clip_line(line: str, columns: int) -> str:
+def _extra_ambiguous_cells(text: str) -> int:
+    return sum(unicodedata.east_asian_width(character) == "A" and not unicodedata.combining(character)
+               for character in text)
+
+
+def _wide_cells(text: str) -> int:
+    return _text_cells(text) + _extra_ambiguous_cells(text)
+
+
+def _clip_line(line: str, columns: int, *, ambiguous_wide: bool = False) -> str:
     """Keep fitting rows untouched; clip only overflow at intact cell clusters."""
+    measure = _wide_cells if ambiguous_wide else _text_cells
     text = _SGR.sub("", line) if "\x1b" in line else line
-    if _text_cells(text) <= columns:
+    if measure(text) <= columns:
         return line
     retained: list[str] = []
     remaining = columns
@@ -70,7 +80,7 @@ def _clip_line(line: str, columns: int) -> str:
             remaining = max(0, remaining - len(value))
             return fits
         for cluster in _clusters(value):
-            cells = _text_cells(cluster)
+            cells = measure(cluster)
             if cells > remaining:
                 return False
             retained.append(cluster)
@@ -99,8 +109,7 @@ def _prepare_row(line: str, columns: int, *, bottom: bool) -> _TerminalRow:
     visible = _SGR.sub("", line) if "\x1b" in line else line
     if visible.isascii():
         return _TerminalRow(line)
-    extra = sum(unicodedata.east_asian_width(character) == "A" and not unicodedata.combining(character)
-                for character in visible)
+    extra = _extra_ambiguous_cells(visible)
     if not extra:
         return _TerminalRow(line)
     cells = _text_cells(visible)
@@ -118,7 +127,7 @@ def _prepare_row(line: str, columns: int, *, bottom: bool) -> _TerminalRow:
         prefix = text + " " * (padding - extra)
         return _TerminalRow(prefix, padding_column=cells - extra + 1, padding=" " * extra + line[end:])
     if bottom:
-        return _TerminalRow(_clip_line(line, max(0, columns - 1 - extra)))
+        return _TerminalRow(_clip_line(line, columns - 1, ambiguous_wide=True))
     # A double-width glyph can leave one unused cell at a row boundary.
     return _TerminalRow(line, wrapped_rows=(cells + extra) // max(1, columns - 1))
 

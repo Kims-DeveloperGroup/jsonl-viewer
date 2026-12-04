@@ -74,6 +74,7 @@ Source: `src/jsonl_viewer/contracts.py`. Owns ViewerSpec, ViewerTerminal and the
 five-method ViewerHost protocol, optional input-mode, clipboard-acknowledgement
 and autoscroll notifications, and legacy header-to-Context conversion. Streams
 remain caller-owned; existing public constructors and required methods are unchanged.
+The private owned-terminal navigation capability remains separate from the public host contract.
 
 ### `jsonl_viewer.inspection`
 
