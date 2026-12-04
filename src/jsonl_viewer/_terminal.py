@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from types import TracebackType
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 import unicodedata
 
 from ._cell_layout import clusters as _clusters, text_cells as _text_cells
@@ -35,6 +35,7 @@ _ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h"
 _LEAVE = "\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
 _INVALID_MOUSE = "mouse\tinvalid"
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
+_TRAILING_PADDING = re.compile(r"( +)((?:\x1b\[0m)*)$")
 _REPEAT_PAINT_INTERVAL = 0.028
 _MAX_SKIPPED_PAINTS = 6
 
@@ -87,16 +88,35 @@ def _clip_line(line: str, columns: int) -> str:
     return "".join(retained) + ("\x1b[0m" if "\x1b" in line else "")
 
 
-def _possible_wrapped_rows(line: str, columns: int) -> int:
+class _TerminalRow(NamedTuple):
+    text: str = ""
+    wrapped_rows: int = 0
+    padding_column: int = 0
+    padding: str = ""
+
+
+def _prepare_row(line: str, columns: int, *, bottom: bool) -> _TerminalRow:
     # Terminals may display East Asian ambiguous characters as two cells.
     visible = _SGR.sub("", line) if "\x1b" in line else line
     if visible.isascii():
-        return 0
+        return _TerminalRow(line)
     extra = sum(unicodedata.east_asian_width(character) == "A" and not unicodedata.combining(character)
                 for character in visible)
-    width = _text_cells(visible) + extra if extra else 0
+    if not extra:
+        return _TerminalRow(line)
+    cells = _text_cells(visible)
+    if cells + extra < columns:
+        return _TerminalRow(line)
+    padding = _TRAILING_PADDING.search(line)
+    if padding and len(padding[1]) >= 2 * extra:
+        # Print enough blanks to keep the text intact at either width, then
+        # finish the background with blanks at an absolute column.
+        prefix = line[:padding.start()] + padding[1][extra:]
+        return _TerminalRow(prefix, padding_column=cells - extra + 1, padding=" " * extra + padding[2])
+    if bottom:
+        return _TerminalRow(_clip_line(line, max(0, columns - 1 - extra)))
     # A double-width glyph can leave one unused cell at a row boundary.
-    return (width - 1) // max(1, columns - 1) if width > columns else 0
+    return _TerminalRow(line, wrapped_rows=(cells + extra) // max(1, columns - 1))
 
 
 class _ReadTimeout(Exception):
@@ -177,9 +197,9 @@ class _TerminalHost:
         self._terminal_started = False
         self._screen_acquired = False
         self._last_physical_size = (100, 30)
-        self._clipped_rows: dict[tuple[str, int, int], tuple[str, int]] = {}
+        self._clipped_rows: dict[tuple[str, int, int, bool], _TerminalRow] = {}
         self._paint_geometry: tuple[int, int, int, int, int] | None = None
-        self._painted_rows: tuple[tuple[str, int], ...] = ()
+        self._painted_rows: tuple[_TerminalRow, ...] = ()
         self._repeat_key: str | None = None
         self._repeat_deadline = 0.0
         self._skipped_paints = 0
@@ -400,31 +420,33 @@ class _TerminalHost:
     def _paint(self, frame: str, geometry: tuple[int, int, int, int, int], *, differential: bool) -> None:
         width, height, columns, rows, _ = geometry
         lines = frame.split("\n")[:rows]
-        current: list[tuple[str, int]] = []
-        clipped_rows: dict[tuple[str, int, int], tuple[str, int]] = {}
+        current: list[_TerminalRow] = []
+        clipped_rows: dict[tuple[str, int, int, bool], _TerminalRow] = {}
         for index, line in enumerate(lines):
-            capacity = columns - int(index == height - 1 and columns == width)
-            key = (line, capacity, width)
+            bottom = index == height - 1
+            capacity = columns - int(bottom and columns == width)
+            key = (line, capacity, width, bottom)
             row = self._clipped_rows.get(key)
             if row is None:
                 clipped = _clip_line(line, capacity)
-                row = (clipped, _possible_wrapped_rows(clipped, width))
+                row = _prepare_row(clipped, width, bottom=bottom)
             clipped_rows[key] = row
             current.append(row)
-        current.extend([("", 0)] * (height - len(current)))
+        current.extend([_TerminalRow()] * (height - len(current)))
 
         # Wrapping past the final row can scroll the entire viewport.
-        can_scroll = any(index + wrapped >= height for index, (_, wrapped) in enumerate(current))
+        can_scroll = any(index + row.wrapped_rows >= height for index, row in enumerate(current))
         previous = self._painted_rows
         if not differential or not self._tracks_resize or geometry != self._paint_geometry or can_scroll:
             previous = ()
         output: list[str] = []
         repair_rows = 0
-        for index, row in enumerate(current):
-            if not previous or row != previous[index] or repair_rows:
-                line, wrapped = row
-                output.extend((f"\x1b[{index + 1};1H\x1b[2K", line))
-                repair_rows = max(repair_rows - 1, wrapped)
+        for number, row in enumerate(current, 1):
+            if not previous or row != previous[number - 1] or repair_rows:
+                output.extend((f"\x1b[{number};1H\x1b[2K", row.text))
+                if row.padding_column:
+                    output.extend((f"\x1b[{number};{row.padding_column}H", row.padding))
+                repair_rows = max(repair_rows - 1, row.wrapped_rows)
         output.append("\x1b[H")
         payload = "".join(output)
         # A partial or failed write may have changed the physical screen.
@@ -657,5 +679,4 @@ def view_owned(source: bytes, spec: ViewerSpec, terminal: ViewerTerminal | None,
     if terminal is None:
         terminal = ViewerTerminal(sys.stdin, sys.stdout)
     with _TerminalHost(terminal, transient_only=transient_only) as host:
-        view_jsonl(source, replace(spec, input_protocol="keys"), host,
-                   present_navigation=host._present_navigation)
+        view_jsonl(source, replace(spec, input_protocol="keys"), host, owned_navigation=True)

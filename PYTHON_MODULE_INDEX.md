@@ -230,7 +230,9 @@ imports do not authenticate, launch helpers or alter terminal/input-source state
 ### `jsonl_viewer._terminal`
 
 Source: `src/jsonl_viewer/_terminal.py`. Owns explicit terminal acquisition, bounded
-physical decoding, event-triggered command-source recovery, presentation and visible cleanup. Button-event mouse tracking
+physical decoding, event-triggered command-source recovery, presentation and visible cleanup. A scoped
+`SIGWINCH` handler invalidates physical row snapshots. When a custom signal
+disposition prevents tracking, the owner uses complete paints. Button-event mouse tracking
 reports drag motion; optional edge polling uses 50 ms while ordinary idle remains
 500 ms and escape decoding retains its separate deadline. Caller streams stay open.
 

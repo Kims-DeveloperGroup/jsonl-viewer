@@ -443,17 +443,57 @@ class OwnedTerminalTests(unittest.TestCase):
             self.assertEqual(screen.lines()[:2], ("abcde·A", "keep1234"))
             self.assertEqual(screen.alternate_scrolls, 0)
 
-    def test_navigation_repaints_whole_screen_when_wrapping_can_scroll(self):
+    def test_navigation_clips_bottom_row_before_ambiguous_width_can_scroll(self):
         output = _TerminalBuffer()
         terminal = ViewerTerminal(_TerminalBuffer(), output)
         with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
             host, "_physical_size", return_value=(8, 3),
         ), host:
-            host.present("old\nkeep\n····ABC")
-            for frame, key in (("next\nkeep\nfooter", "j"), ("new\nkeep\n····ABC", "k")):
-                offset = output.tell()
-                host._present_navigation(frame, key)
-                self.assertIn("\x1b[2;1H\x1b[2Kkeep", output.getvalue()[offset:])
+            host.present("old\nkeep\nABCDEF·")
+            initial = output.getvalue()
+            host._present_navigation("new\nkeep\nABCDEF·", "j")
+            updates = output.getvalue()[len(initial):]
+        self.assertIn("\x1b[3;1H\x1b[2KABCDEF\x1b[H", initial)
+        self.assertNotIn("\x1b[2;1H", updates)
+
+    def test_inspection_navigation_uses_partial_frames_at_common_widths(self):
+        source = b'{ "key": { "child": "value" } }\n'
+        for width in (80, 120, 160):
+            with self.subTest(width=width):
+                output = _TerminalBuffer()
+                keys = iter("vjjq")
+                terminal = ViewerTerminal(_TerminalBuffer(), output, read_character=lambda _: next(keys))
+                with _acquired(terminal), mock.patch.object(
+                    _terminal._TerminalHost, "_physical_size", return_value=(width, 24),
+                ):
+                    view_jsonl(source, ViewerSpec(title="Sample"), terminal=terminal)
+                frames = output.getvalue().split("\x1b[H")
+                self.assertNotIn("\x1b[24;1H", frames[3])
+                self.assertNotIn("\x1b[1;1H", frames[3])
+
+    def test_safe_padding_preserves_ambiguous_width_rows_and_partial_navigation(self):
+        output = _TerminalBuffer()
+        terminal = ViewerTerminal(_TerminalBuffer(), output)
+        footer = "\x1b[44mabc·" + " " * 12 + "\x1b[0m"
+        with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
+            host, "_physical_size", return_value=(16, 3),
+        ), host:
+            host.present("old\nkeep\n" + footer)
+            initial = output.getvalue()
+            host._present_navigation("new\nkeep\n" + footer, "j")
+            updates = output.getvalue()[len(initial):]
+        self.assertIn("\x1b[3;15H \x1b[0m", initial)
+        self.assertNotIn("\x1b[2;1H", updates)
+        self.assertNotIn("\x1b[3;1H", updates)
+
+        original_width = unicodedata.east_asian_width
+        for wide in (False, True):
+            screen = TerminalScreen(16, 3, archive_ed2=False, eager_wrap=True)
+            with mock.patch.object(unicodedata, "east_asian_width",
+                                   side_effect=lambda ch: "W" if wide and ch == "·" else original_width(ch)):
+                screen.feed(initial + updates)
+            self.assertEqual(tuple(row.rstrip() for row in screen.lines()), ("new", "keep", "abc·"))
+            self.assertEqual(screen.alternate_scrolls, 0)
 
     def test_navigation_uses_complete_frames_when_resize_tracking_is_unavailable(self):
         output = _TerminalBuffer()
