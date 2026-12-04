@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 import copy
+from dataclasses import replace
 import inspect
 import io
 import os
@@ -24,8 +25,8 @@ from tests.test_standalone_and_packaging import _FlushControlledBuffer, _Termina
 from tests.terminal_screen import TerminalScreen
 
 
-_ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h"
-_LEAVE = "\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
+_ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h\x1b[?7l"
+_LEAVE = "\x1b[?7h\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
 _SOURCE = b'{"content":"one"}\n{"content":"two"}\n'
 _SPEC = ViewerSpec("s", "c", "a")
 _RECOVERY_SOURCE = '{"content":"한글 한글","level":"error"}\n'.encode()
@@ -44,7 +45,8 @@ def _acquired(terminal, **kwargs):
         stack.enter_context(mock.patch.object(_terminal, "termios", termios))
         stack.enter_context(mock.patch.object(_terminal, "tty", tty))
         stack.enter_context(mock.patch.object(_terminal.signal, "raise_signal"))
-        dispositions = {signal.SIGTERM: signal.SIG_DFL, signal.SIGHUP: signal.SIG_DFL}
+        dispositions = {signal.SIGTERM: signal.SIG_DFL, signal.SIGHUP: signal.SIG_DFL,
+                        signal.SIGWINCH: signal.SIG_DFL}
         def install(number, handler):
             previous = dispositions[number]
             dispositions[number] = handler
@@ -313,6 +315,17 @@ class OwnedTerminalTests(unittest.TestCase):
         self.assertEqual(_SPEC.input_protocol, "semantic")
         self.assertEqual(host.close_calls, 1)
 
+    def test_borrowed_hosts_keep_their_own_navigation_methods(self):
+        class BorrowedHost(FakeHost):
+            def _present_navigation(self):
+                raise AssertionError("the adapter called an unrelated borrowed host method")
+
+        for spec in (_SPEC, _RECOVERY_INSPECTION):
+            with self.subTest(inspection=spec.inspection):
+                host = BorrowedHost(("text\tj", "text\tl", "close"))
+                view_jsonl(_SOURCE, replace(spec, input_protocol="keys"), host)
+                self.assertGreaterEqual(len(host.frames), 3)
+
     def test_owned_line_fallback_uses_keys_without_mutating_spec_or_closing_streams(self):
         input_stream, output_stream = io.StringIO("g 2\nq\nTAIL\n"), io.StringIO()
         with mock.patch.object(_terminal, "_desktop_input_source_adapter") as factory:
@@ -410,6 +423,45 @@ class OwnedTerminalTests(unittest.TestCase):
             self.assertEqual(host.read_event(), "text\t界")
             self.assertEqual(host.read_event(), "text\tq")
 
+    def test_navigation_contains_ambiguous_width_and_restores_original_wrap_mode(self):
+        output = _TerminalBuffer()
+        terminal = ViewerTerminal(_TerminalBuffer(), output)
+        with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
+            host, "_physical_size", return_value=(8, 4),
+        ):
+            for autowrap in (True, False):
+                screen = TerminalScreen(8, 4, archive_ed2=False, ambiguous_wide=True)
+                screen.autowrap = autowrap
+                sample = _TerminalBuffer()
+                # Each run owns a fresh viewport and restores its caller's mode.
+                with mock.patch.object(host, "_output", sample), host:
+                    host.present("before\nkeep1234\nstatus\nfooter")
+                    host._present_navigation("abcdef·X\nkeep1234\nstatus\nfooter", "l")
+                    screen.feed(sample.getvalue())
+                    self.assertEqual(screen.lines()[1], "keep1234")
+                    self.assertEqual(screen.alternate_scrolls, 0)
+                    self.assertFalse(screen.autowrap)
+                    offset = sample.tell()
+                screen.feed(sample.getvalue()[offset:])
+                self.assertEqual(screen.autowrap, autowrap)
+
+    def test_navigation_repaints_unchanged_rows_after_resize_round_trip(self):
+        output = _TerminalBuffer()
+        terminal = ViewerTerminal(_TerminalBuffer(), output)
+        with _acquired(terminal) as (host, _, _, _, _), mock.patch.object(
+            host, "_physical_size", return_value=(8, 4),
+        ), host:
+            screen = TerminalScreen(8, 4, archive_ed2=False)
+            host.present("old\nkeep1234\nstatus\nfooter")
+            screen.feed(output.getvalue())
+            screen.resize(5, 4)
+            screen.resize(8, 4)
+            _terminal.signal.getsignal(signal.SIGWINCH)(signal.SIGWINCH, None)
+            offset = output.tell()
+            host._present_navigation("new\nkeep1234\nstatus\nfooter", "j")
+            screen.feed(output.getvalue()[offset:])
+            self.assertEqual(screen.lines()[1], "keep1234")
+
     def test_navigation_deadline_and_lookahead_preserve_eof(self):
         output = _TerminalBuffer()
         queued = iter("jjjj")
@@ -455,10 +507,11 @@ class OwnedTerminalTests(unittest.TestCase):
             self.assertTrue(terminal.output_stream.getvalue().endswith(_LEAVE))
             self.assertEqual(termios.tcsetattr.call_args.args, (17, 1, saved))
             self.assertEqual(termios.tcsetattr.call_count, 2)
-            installed = [call.args[0] for call in handlers.call_args_list[:2]]
-            self.assertEqual(installed, [signal.SIGTERM, signal.SIGHUP])
-            self.assertEqual([call.args for call in handlers.call_args_list[2:]],
-                             [(signal.SIGHUP, signal.SIG_DFL), (signal.SIGTERM, signal.SIG_DFL)])
+            installed = [call.args[0] for call in handlers.call_args_list[:3]]
+            self.assertEqual(installed, [signal.SIGTERM, signal.SIGHUP, signal.SIGWINCH])
+            self.assertEqual([call.args for call in handlers.call_args_list[3:]],
+                             [(signal.SIGWINCH, signal.SIG_DFL), (signal.SIGHUP, signal.SIG_DFL),
+                              (signal.SIGTERM, signal.SIG_DFL)])
             host._restore_terminal()
             self.assertEqual(termios.tcsetattr.call_count, 2)
             self.assertEqual(terminal.output_stream.getvalue().count(_LEAVE), 1)
@@ -470,6 +523,7 @@ class OwnedTerminalTests(unittest.TestCase):
         terminal = ViewerTerminal(_TerminalBuffer(), _TerminalBuffer())
         for dispositions in ({signal.SIGTERM: custom, signal.SIGHUP: signal.SIG_IGN},
                              {signal.SIGTERM: signal.SIG_IGN, signal.SIGHUP: custom}):
+            dispositions[signal.SIGWINCH] = signal.SIG_IGN
             with self.subTest(dispositions=dispositions), _acquired(terminal) as (host, _, _, handlers, _):
                 with mock.patch.object(_terminal.signal, "getsignal", side_effect=dispositions.__getitem__):
                     with host:
@@ -603,7 +657,7 @@ class OwnedTerminalTests(unittest.TestCase):
                 host.__enter__()
             self.assertEqual(terminal.output_stream.getvalue(), "")
             self.assertEqual(termios.tcsetattr.call_args.args, (17, 1, saved))
-            self.assertEqual(handlers.call_count, 4)
+            self.assertEqual(handlers.call_count, 6)
         for failure in (RuntimeError("frame failed"), KeyboardInterrupt(), EOFError()):
             terminal = ViewerTerminal(_TerminalBuffer(), _TerminalBuffer())
             with self.subTest(failure=type(failure).__name__), _acquired(terminal) as (host, termios, _, _, saved):

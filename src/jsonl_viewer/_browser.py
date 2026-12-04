@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from dataclasses import replace
+from typing import Callable
 
 from ._browser_render import detail_records, list_items, render_browser
 from ._catalog import Catalog, bind_catalog
@@ -616,7 +617,8 @@ def _prepare_detail_frame(spec: ViewerSpec, state: BrowserState, snapshot: Snaps
 
 
 def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
-                 diagnostic: InputDiagnostic | None = None) -> None:
+                 diagnostic: InputDiagnostic | None = None, *,
+                 present_navigation: Callable[[str, str], None] | None = None) -> None:
     """Run without acquiring or closing the caller-owned host."""
     catalog = bind_catalog(snapshot, None if diagnostic is not None else spec.inspection)
     filters = tuple(frozenset() for _ in catalog.facets)
@@ -629,7 +631,6 @@ def view_browser(snapshot: Snapshot, spec: ViewerSpec, host: ViewerHost,
     notifier = getattr(host, "set_input_mode", None)
     scroll_notifier = getattr(host, "set_autoscroll_active", None)
     copy_to_clipboard = getattr(host, "copy_to_clipboard", None)
-    present_navigation = getattr(host, "_present_navigation", None)
     autoscroll_active = None
     input_mode = None
     geometry: tuple[int, int, bool] | None = None

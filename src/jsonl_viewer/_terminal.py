@@ -30,8 +30,10 @@ except ImportError:  # pragma: no cover
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
 
-_ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h"
-_LEAVE = "\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
+# The alternate screen saves the caller's cursor and wrap mode on DEC-compatible terminals.
+# Disable wrapping there so a row cannot spill into its neighbors.
+_ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h\x1b[?1002h\x1b[?7l"
+_LEAVE = "\x1b[?7h\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
 _INVALID_MOUSE = "mouse\tinvalid"
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
 _REPEAT_PAINT_INTERVAL = 0.028
@@ -154,6 +156,8 @@ class _TerminalHost:
         self._saved_attributes: list[Any] | None = None
         self._saved_signals: dict[int, Any] = {}
         self._signal_handler = self._handle_termination
+        self._resize_handler = self._handle_resize
+        self._resize_generation = 0
         self._termination: _TerminalTermination | None = None
         self._attributes_changed = False
         self._restoration_failed = False
@@ -162,7 +166,7 @@ class _TerminalHost:
         self._screen_acquired = False
         self._last_physical_size = (100, 30)
         self._clipped_rows: dict[tuple[str, int], str] = {}
-        self._paint_geometry: tuple[int, int, int, int] | None = None
+        self._paint_geometry: tuple[int, int, int, int, int] | None = None
         self._painted_rows: tuple[str, ...] = ()
         self._repeat_key: str | None = None
         self._repeat_deadline = 0.0
@@ -231,6 +235,9 @@ class _TerminalHost:
         if not self._restoring:
             raise self._termination
 
+    def _handle_resize(self, _number: int, _frame: object) -> None:
+        self._resize_generation += 1
+
     def _redeliver_termination(self) -> None:
         if self._termination is not None and not self._restoration_failed:
             termination, self._termination = self._termination, None
@@ -249,6 +256,11 @@ class _TerminalHost:
             # Record before installation: signal may arrive as signal() returns.
             self._saved_signals[number] = signal.SIG_DFL
             signal.signal(number, self._signal_handler)
+        resize = getattr(signal, "SIGWINCH", None)
+        if (resize is not None and threading.current_thread() is threading.main_thread()
+                and signal.getsignal(resize) == signal.SIG_DFL):
+            self._saved_signals[resize] = signal.SIG_DFL
+            signal.signal(resize, self._resize_handler)
 
     def _restore_terminal(self, active_failure: BaseException | None = None) -> None:
         if self._restoring:
@@ -290,7 +302,7 @@ class _TerminalHost:
             for number, handler in reversed(tuple(self._saved_signals.items())):
                 try:
                     current = signal.getsignal(number)
-                    if current == self._signal_handler:
+                    if current in (self._signal_handler, self._resize_handler):
                         signal.signal(number, handler)
                     elif current != handler:
                         raise RuntimeError("viewer-owned signal disposition changed")
@@ -349,10 +361,11 @@ class _TerminalHost:
             return
         self._paint(frame, self._geometry(), differential=False)
 
-    def _geometry(self) -> tuple[int, int, int, int]:
+    def _geometry(self) -> tuple[int, int, int, int, int]:
+        resize_generation = self._resize_generation
         width, height = self._physical_size()
         columns, rows = _environment_size()
-        return width, height, min(columns or width, width), min(rows or height, height)
+        return width, height, min(columns or width, width), min(rows or height, height), resize_generation
 
     def _present_navigation(self, frame: str, key: str) -> None:
         """Paint buffered repeats in bounded batches, preserving event order."""
@@ -370,8 +383,8 @@ class _TerminalHost:
         self._repeat_deadline = time.monotonic() + _REPEAT_PAINT_INTERVAL
         self._skipped_paints = 0
 
-    def _paint(self, frame: str, geometry: tuple[int, int, int, int], *, differential: bool) -> None:
-        width, height, columns, rows = geometry
+    def _paint(self, frame: str, geometry: tuple[int, int, int, int, int], *, differential: bool) -> None:
+        width, height, columns, rows, _ = geometry
         previous = self._painted_rows if differential and geometry == self._paint_geometry else ()
         lines = frame.split("\n")[:rows]
         current: list[str] = []
@@ -621,4 +634,5 @@ def view_owned(source: bytes, spec: ViewerSpec, terminal: ViewerTerminal | None,
     if terminal is None:
         terminal = ViewerTerminal(sys.stdin, sys.stdout)
     with _TerminalHost(terminal, transient_only=transient_only) as host:
-        view_jsonl(source, replace(spec, input_protocol="keys"), host)
+        view_jsonl(source, replace(spec, input_protocol="keys"), host,
+                   present_navigation=host._present_navigation)

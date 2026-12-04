@@ -1,6 +1,7 @@
 """Coordinate one source-faithful transient view through an injected host."""
 from __future__ import annotations
 from dataclasses import replace
+from typing import Callable
 from .contracts import ViewerHost, ViewerSpec
 from ._input import InputFailure, parse_jsonl
 from ._model import Snapshot, ViewState
@@ -8,7 +9,8 @@ from ._render import RenderSession, render_frame, render_loading, selection_text
 from ._controls import _accept_frame, _transition, selection_autoscroll
 from ._selection import clear_selection
 
-def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
+def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost, *,
+               present_navigation: Callable[[str, str], None] | None = None) -> None:
     """View one immutable JSONL byte snapshot through an injected host.
 
     All navigation, mode, search, help, and message state is local to this call.
@@ -48,7 +50,7 @@ def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
 
         if spec.inspection_enabled:
             from ._browser import view_browser
-            view_browser(snapshot, spec, host, diagnostic)
+            view_browser(snapshot, spec, host, diagnostic, present_navigation=present_navigation)
             return
         state = ViewState()
         session = RenderSession()
@@ -56,7 +58,6 @@ def view_jsonl(source: bytes, spec: ViewerSpec, host: ViewerHost) -> None:
         geometry = None
         cursor_visible = True
         present_needed = True
-        present_navigation = getattr(host, "_present_navigation", None)
         navigation_key = None
         while not closed:
             desired_mode = ("text" if state.prompt is not None
