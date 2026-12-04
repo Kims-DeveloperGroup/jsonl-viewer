@@ -442,8 +442,12 @@ def render_browser(spec: ViewerSpec, state: BrowserState, snapshot: Snapshot,
         preferred = " · ".join(piece for piece in (position, notice) if piece) if coverage else ""
         status = _footer_key_status(status.removesuffix(" · "), focused.property.path, width=width,
                                     separator=" · ", required=required, preferred=preferred)
+    controls = f"{keys} · v layout · p {state.appearance.title()} · f filters"
+    hints = f"{layout} · {controls} · / search · ? help · q close"
+    if text_cells(hints) >= width:
+        hints = f"{layout} · / search · {controls} · ? help · q close"
     footer = [_paint(_pad(_fit(status, width), width), state, color, "meta"),
-              _paint(_pad(_fit(layout + " · " + keys + " · v layout · p " + state.appearance.title() + " · f filters · / search · ? help · q close", width), width), state, color)]
+              _paint(_pad(_fit(hints, width), width), state, color)]
     return BrowserFrame("\n".join(header + body + footer), detail_frame,
                         len(header) + detail_top, left_width + 3 if split else 0,
                         tuple(hits), width, height, color, len(header), info_max_offset)

@@ -467,6 +467,11 @@ Derived layouts belong to the current view and are discarded when it closes.
 Mode, folding, search, record, and viewport changes refresh the affected data.
 The existing capture and string-preview limits remain unchanged.
 
+### Search shortcut in 0.9.9
+
+The inspection footer moves the search shortcut near the start when the full
+set of hints does not fit.
+
 ### Cursor response in 0.9.8
 
 In an owned terminal, `h`/`j`/`k`/`l` navigation limits output to changed

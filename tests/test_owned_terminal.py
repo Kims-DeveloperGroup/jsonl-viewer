@@ -468,6 +468,7 @@ class OwnedTerminalTests(unittest.TestCase):
                 ):
                     view_jsonl(source, ViewerSpec(title="Sample"), terminal=terminal)
                 frames = output.getvalue().split("\x1b[H")
+                self.assertIn(" · / search", frames[1])
                 self.assertNotIn("\x1b[24;1H", frames[3])
                 self.assertNotIn("\x1b[1;1H", frames[3])
 
